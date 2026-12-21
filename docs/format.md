@@ -79,8 +79,8 @@ files are those of the run.
 ### `ops.txt`
 
 One op per line, its words separated by single spaces, each word escaped as a manifest path, so a word
-never holds a space. The fixture (winbcachefs's `bcw-fixture` today, `bc-fixture` from S2) applies them
-in order to a formatted image:
+never holds a space. The fixture (`bc-fixture IMG OPS`, `fixture/`) applies them in order to a formatted
+image:
 
 | Op | Meaning |
 |---|---|
@@ -92,7 +92,10 @@ in order to a formatted image:
 | `snapshot SRC DST [ro]` | a snapshot of the subvolume whose root is SRC; `ro`: read-only |
 
 A damaged row's ops file holds the one line of `DAMAGED` in `lib/bti/rows.py`. It is applied with
-`--damage` (S2).
+`bc-fixture --damage IMG OPS`, which also takes the ops that break an image: `dangling-subvol PATH ID`
+(a subvolume dirent at PATH to subvolume ID, which does not exist), `subvol-loop PATH` (a subvolume dirent
+at PATH, in a subvolume other than the first, to the first: a loop), `drop-subvol PATH` (the subvolume
+key of the subvolume whose root is PATH deleted, its dirent left).
 
 ## `bti mutate IMG OUTDIR`
 
@@ -114,7 +117,79 @@ taken as a string. By default SEED is `20261206:NAME`, where NAME is IMG's file 
 seed winbcachefs's hostile run gives row NAME. `--count N` keeps the first N, and `--list` prints the
 lines without writing anything.
 
+## `bti build --out OUT`
+
+```
+OUT/index.json                       what was built, by what (below)
+OUT/ROW/ROW.img                      one image file; ROW-0.img ROW-1.img ... for a row of several devices
+OUT/ROW/manifest.tsv                 rows with a tree: its v1 manifest (equal to manifests/TREE.tsv, or to its sha256)
+OUT/ROW/ops.txt                      fixture rows: their ops; damaged rows: the one --damage line
+OUT/ROW/passphrase                   locked rows, and refusal rows made from one: `test-only passphrase\n`
+OUT/ROW/tree/                        only with --keep-tree
+```
+
+These are winbcachefs's `corpus.py` paths (`WORK/ROW/ROW.img`, `WORK/ROW/manifest.tsv`), so its check half
+can take `OUT` as its `WORK`. A refusal or damaged row is `OUT/NAME/NAME.img`: a copy of its base row's
+image, changed (refusal: the superblock, every copy's checksum made again; damaged: `bc-fixture --damage
+IMG OUT/NAME/ops.txt`). It has no manifest of its own; its base row's is `OUT/BASE/manifest.tsv`.
+
+A locked row is formatted with its key in the clear (`--encrypted --no_passphrase`) and then locked with
+`set-passphrase`, the passphrase given on stdin. Every engine run gets stdin as a pipe: the passphrase
+line where the row is locked, else empty, so a tool that would ask never waits. The unclean row's format is
+killed after 0.4 s, and built again with twice the delay (up to 5 times) while the kill lands before the
+first file. It is refused, not retried, if the format finished first.
+
+### `index.json`
+
+JSON, keys sorted, indented by one space, ending in a newline. Schema 1:
+
+```
+{"schema": 1,
+ "bti": {"commit": SHA | null, "dirty": bool | null},       this checkout (dirty: tracked files changed)
+ "engines": {NAME: {"path", "sha256", "version"}},         NAME: bcachefs, writer, fixture, those given;
+                                                           version: `BIN version`'s output, or null
+ "rows": {ROW: {
+   "status": "built" | "reused" | "failed" | "blocked",   "why": the reason, when failed or blocked
+   "profile": P | null,          the first profile that asked for it (null: --row, or a base built for another row)
+   "requested": bool,            false: built only as the base of a refusal or damaged row
+   "kind", "tree", "devices", "flags", "format_args",     from the row (null for refusal and damaged rows);
+                                 format_args: format's arguments, "{tree}" for the tree, image file names
+   "base": BASE | null, "change": TEXT     refusal and damaged rows: the base row and the change made
+   "needs": ["bcachefs", "writer", "fixture"],            the engines the row takes
+   "images": [{"name", "sha256", "bytes"}],
+   "manifest": "ROW/manifest.tsv" | null, "manifest_sha256": HEX | null,
+   "ops": "ROW/ops.txt" | null, "passphrase": "ROW/passphrase" | null,
+   "self_checks": {CHECK: RESULT} | null}}}               null: --no-self-check, or a refusal or damaged row
+```
+
+The self-checks, run with `--bcachefs-bin` on each image row: `list -b BTREE: PATTERN` (true when the
+row's pattern is in `bcachefs list -b BTREE`, for the `extents` and `btree_keys` of `lib/bti/rows.py`),
+`dirent btree nodes` (`{"min", "got"}`: the `type btree_ptr` lines of `list -b dirents -m nodes`),
+`unclean: clean bit 0, files written`, and `fsck -n` (fixture rows; true when it exits 0). A false one
+fails the row. A consumer uses `images[].sha256` to see that its reads left an image unchanged and that
+a copy arrived whole. **Image bytes are not reproducible** across builds (format writes times and a
+random UUID): only the manifests are.
+
+## `bti pack --from DIR --out OUT`
+
+The image half of a bundle, flat, as winbcachefs's `corpus.py bundle` lays one out. `OUT` must be new or
+empty. For every row packed (default: every row of `DIR/index.json` that was built or reused; `--row R`
+picks rows, and a row not built is an error):
+
+```
+OUT/IMG.img.gz            each image, gzip without a name and with mtime 0, so the same image packs the same
+OUT/ROW.tsv               the row's manifest
+OUT/ROW.passphrase        where the row has one
+OUT/ROW.ops.txt           where the row has one
+OUT/index.json            DIR's index with only these rows; each image has "file" (its .img.gz), and
+                          "manifest", "passphrase" and "ops" name the files here
+```
+
+Each image's sha256 is checked against `DIR/index.json` before it is packed. Exit codes: 0 done, 1 a row
+not built or an image changed since the build, 2 usage (an unknown row, `OUT` not empty or in this
+checkout).
+
 ## Coming later
 
-- S2: `bti build`'s output (`OUT/ROW/ROW.img`, `OUT/ROW/manifest.tsv`, `OUT/index.json`) and `bti pack`.
-- S4: the `abfs` projection (`bti manifest --format abfs`), which writes Android's manifest format from v1.
+- S4: the `abfs` projection (`bti manifest --format abfs`, and `OUT/ROW/ROW.abfs.manifest`), which writes
+  Android's manifest format from v1.

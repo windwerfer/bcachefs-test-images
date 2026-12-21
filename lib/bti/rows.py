@@ -169,6 +169,18 @@ def needs(name):
     return ["bcachefs"] + (["writer"] if spec["writer"] else []) + (["fixture"] if spec["fixture"] else [])
 
 
+def flags(spec):
+    """The flags of row spec @spec as `bti list` and index.json show them."""
+    out = [f for f in ("writer", "empty", "unclean", "locked") if spec[f]]
+    if spec["fixture"]:
+        out.append("fixture=" + spec["fixture"])
+    if spec["dirents_min"]:
+        out.append("dirents_min=%d" % spec["dirents_min"])
+    if spec["extents"] or spec["btree_keys"]:
+        out.append("self-checks=%d" % (len(spec["extents"]) + len(spec["btree_keys"])))
+    return out
+
+
 def change_refusal(name, img):
     """The superblock of the image file @img changed as refusal row @name wants."""
     _, function, args = REFUSALS[name]

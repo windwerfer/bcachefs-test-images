@@ -13,7 +13,8 @@ Rules for anyone, human or agent, changing this repository. The README says what
    runs under `python3 -I` (the `bti` entry point puts `lib/` on `sys.path`). Nothing writes bytecode
    or other files into the checkout.
 4. **The engine is the caller's.** `bti` never builds, downloads or pins bcachefs. A missing engine is
-   BLOCKED (exit 3, from S2 on), never skipped or passed.
+   BLOCKED (exit 3), never skipped or passed. `fixture/build.sh` and `writer/build-writer.sh` build
+   against the tree or pin the caller names, and never write into that tree.
 5. **Manifest schema v1 is frozen** ([docs/format.md](docs/format.md)). Changing the header, the escaping
    or the order would change every committed manifest and every consumer's parser. A new schema gets a
    new header, and v1 keeps being written.
@@ -31,18 +32,23 @@ python3 -I -m unittest discover tests
 ./bti list --markdown > docs/rows.md     # when rows or profiles changed (a test checks it)
 ```
 
-The workflow is linted with actionlint. Every source file starts with
-`# SPDX-License-Identifier: GPL-2.0-only`.
+The workflow is linted with actionlint, the shell scripts with shellcheck. Every source file carries
+`SPDX-License-Identifier: GPL-2.0-only` in its first three lines (`#` or `//` comment).
 
 ## Layout
 
 ```
 bti                 entry point (python3 -I safe)
-lib/bti/            cli, rows (ROWS, PROFILES), trees, manifest (v1), superblock, hostile
+lib/bti/            cli, rows (ROWS, PROFILES), trees, manifest (v1), superblock, hostile, build, pack
 manifests/          committed manifests, checked by `bti check-manifests`
+fixture/            the bc-fixture crate; fixture/build.sh --tools DIR builds it against a bcachefs-tools
+writer/             build-writer.sh (the pin as arguments) and writer-fix.patch
 tests/              unit tests (stand-ins only: no format, no device)
-docs/format.md      manifest schema v1, ops.txt, variants.tsv
+docs/format.md      manifest schema v1, ops.txt, variants.tsv, bti build's output, index.json, bti pack
 docs/rows.md        every row and profile (generated)
 ```
 
-S2 adds `lib/bti/build.py`, `lib/bti/pack.py`, `fixture/` (the `bc-fixture` crate) and `writer/`.
+`fixture/build.sh` writes `fixture/bcachefs-tools` (a link) and `fixture/Cargo.lock` (seeded from the
+caller's tree), both ignored by git, and builds only in a target directory outside this checkout. Never
+commit a `Cargo.lock` here: the caller's tree locks the dependencies. Shell scripts pass
+`shellcheck` (CI runs it).

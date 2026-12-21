@@ -39,7 +39,7 @@ jobs:
           test -z "$(git status --porcelain --ignored -- lib manifests docs bti)"
 
   hygiene:
-    name: Hygiene (no images, no file over 5 MiB, SPDX)
+    name: Hygiene (no images, no file over 5 MiB, SPDX, shellcheck)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,16 +62,22 @@ jobs:
             fi
           done < <(git ls-tree -r -l -z HEAD)
           exit "$bad"
-      - name: Every Python file says GPL-2.0-only
+      - name: Every source file says GPL-2.0-only
         run: |
           bad=0
           while IFS= read -r -d '' f; do
-            if ! head -n 3 -- "$f" | grep -q '^# SPDX-License-Identifier: GPL-2.0-only$'; then
-              echo "::error file=$f::no '# SPDX-License-Identifier: GPL-2.0-only' in its first lines"
+            if ! head -n 3 -- "$f" | grep -Eq '^(#|//) SPDX-License-Identifier: GPL-2.0-only$'; then
+              echo "::error file=$f::no 'SPDX-License-Identifier: GPL-2.0-only' comment in its first lines"
               bad=1
             fi
-          done < <(git ls-files -z -- '*.py' bti)
+          done < <(git ls-files -z -- '*.py' bti '*.sh' '*.rs' '*.toml')
           exit "$bad"
+      - name: No Cargo.lock is tracked (the caller's tree locks the fixture)
+        run: test -z "$(git ls-files -- '*Cargo.lock')"
+      - name: shellcheck (the runner's)
+        run: |
+          shellcheck --version
+          git ls-files -z -- '*.sh' | xargs -0 shellcheck
 
   workflows:
     name: Lint workflows (actionlint)
