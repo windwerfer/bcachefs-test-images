@@ -2,9 +2,10 @@
 *.img
 *.img.gz
 out/
-# S2: the fixture's build (bc-fixture) and its link to the caller's bcachefs-tools
+# fixture/build.sh: the build (bc-fixture), its link to the caller's bcachefs-tools, the lock seeded from it
 target/
 fixture/bcachefs-tools
+fixture/Cargo.lock
 # python3 -I -m unittest discover writes the test modules' bytecode (bti itself writes none)
 __pycache__/
 *.pyc

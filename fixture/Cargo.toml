@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# bc-fixture: subvolumes, snapshots and renames on a bcachefs image file, for
+# the test images of bcachefs-test-images (README.md, fixture/build.sh). From
+# winbcachefs's crates/bcw-fixture. It links fs/ of the caller's bcachefs-tools
+# through the link fixture/bcachefs-tools, which build.sh makes; its lock file
+# is seeded from that tree's Cargo.lock. It writes image files only.
+[package]
+name = "bc-fixture"
+version = "0.1.0"
+description = "bcachefs test-image fixture writer: subvolumes, snapshots and renames on a bcachefs image file"
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-2.0-only"
+repository = "https://github.com/windwerfer/bcachefs-test-images"
+publish = false
+
+# A path dependency under a workspace's directory would become its member: fs/
+# belongs to the tree's own workspace (bcachefs-tools/Cargo.toml) instead.
+[workspace]
+exclude = ["bcachefs-tools"]
+
+[dependencies]
+bcachefs-kernel = { path = "bcachefs-tools/fs" }
+
+# No [patch] here: build.sh passes the [patch.crates-io] table of the caller's
+# bcachefs-tools/Cargo.toml (funty-2, and whatever else that tree patches).
+
+# As bcachefs-tools': a panic in fs/ is not to be caught and carried on from.
+[profile.release]
+panic = "abort"
+
+# winbcachefs's workspace lints, kept as they were.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+too_many_lines = "warn"
+too_many_arguments = "deny"
