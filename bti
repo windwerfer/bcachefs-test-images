@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""bti: the bcachefs test-image generator (README.md). Runs under `python3 -I`; stdlib only, 3.9+."""
+
+import os
+import sys
+
+sys.dont_write_bytecode = True  # nothing written next to the scripts
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))  # -I leaves it out
+
+from bti.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""rows.py: the rows, the refusal and damaged rows, the profiles."""
+
+import os
+import re
+import tempfile
+import unittest
+from unittest import mock
+
+from support import sb_bytes
+from bti import rows, superblock, trees
+
+
+class Rows(unittest.TestCase):
+    def test_the_counts_of_winbcachefs(self):
+        self.assertEqual((len(rows.ROWS), len(rows.DEVICE_ROWS), len(rows.REFUSALS), len(rows.DAMAGED)),
+                         (20, 11, 7, 3))
+        self.assertEqual(len(rows.profile_rows("windi-full")), 20 + 7 + 3)
+
+    def test_one_namespace(self):
+        names = rows.names()
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_r_refuses_a_field_it_does_not_have(self):
+        with self.assertRaisesRegex(TypeError, "no such field export"):
+            rows.R("plain", export=False)
+
+    def test_each_kind_fixture_and_pattern_exists(self):
+        for name, spec in rows.SPECS.items():
+            with self.subTest(row=name):
+                self.assertIn(spec["kind"], trees.GENERATORS)
+                self.assertIn(spec["fixture"], (None,) + tuple(trees.OPS))
+                self.assertEqual(spec["empty"], spec["kind"] == "empty")
+                self.assertGreaterEqual(spec["devices"], 1)
+                for pattern in spec["extents"] + [p for _, p in spec["btree_keys"]]:
+                    re.compile(pattern)
+                if spec["tree"]:
+                    self.assertNotIn(spec["tree"], rows.REFUSALS)
+
+    def test_rows_that_share_a_tree_share_its_kind_and_ops(self):
+        seen = {}
+        for name, spec in rows.SPECS.items():
+            want = seen.setdefault(rows.tree_of(name), (spec["kind"], spec["fixture"]))
+            self.assertEqual((spec["kind"], spec["fixture"]), want, name)
+
+    def test_device_rows_are_trees_only(self):
+        self.assertTrue(all(s["device"] for s in rows.DEVICE_ROWS.values()))
+        self.assertFalse(any(s["device"] for s in rows.ROWS.values()))
+        self.assertEqual(rows.needs("dev-plain"), [])
+
+    def test_needs(self):
+        self.assertEqual(rows.needs("v1.40-plain"), ["bcachefs"])
+        self.assertEqual(rows.needs("compress-lz4"), ["bcachefs", "writer"])
+        self.assertEqual(rows.needs("snapshots"), ["bcachefs", "fixture"])
+        self.assertEqual(rows.needs("drop-subvol"), ["bcachefs", "fixture"])
+        self.assertEqual(rows.needs("scrypt-huge"), ["bcachefs"])
+
+
+class Refusals(unittest.TestCase):
+    def test_each_base_is_a_row_and_each_change_a_superblock_function(self):
+        for name, (base, function, args) in rows.REFUSALS.items():
+            self.assertIn(base, rows.ROWS, name)
+            self.assertTrue(callable(getattr(superblock, function)), name)
+            self.assertEqual(rows.base_of(name), base)
+
+    def test_scrypt_huge_changes_an_encrypted_row(self):
+        self.assertTrue(rows.ROWS[rows.REFUSALS["scrypt-huge"][0]]["locked"])
+
+    def test_each_change_applies_to_a_superblock(self):
+        with tempfile.TemporaryDirectory() as d:
+            img = os.path.join(d, "x.img")
+            for name in rows.REFUSALS:
+                with open(img, "wb") as f:
+                    f.write(sb_bytes())
+                rows.change_refusal(name, img)
+                with self.subTest(refusal=name), open(img, "rb") as f:
+                    self.assertNotEqual(f.read(), bytes(sb_bytes()))
+            with open(img, "wb") as f:
+                f.write(sb_bytes())
+            rows.change_refusal("future-minor-ok", img)
+            self.assertEqual(superblock.fields(img)["version"], 1 << 10 | 99)
+
+    def test_the_change_is_called_as_written(self):
+        with mock.patch.object(superblock, "set_feature") as set_feature:
+            rows.change_refusal("unknown-incompat-hi", "x.img")
+        set_feature.assert_called_once_with("x.img", 64)
+        self.assertEqual(rows.refusal_change_text("future-major"), "set_version 2 0")
+
+
+class Damaged(unittest.TestCase):
+    def test_the_op_is_named_for_the_row_and_the_base_has_subvolumes(self):
+        for name, (base, ops) in rows.DAMAGED.items():
+            self.assertEqual(ops.split()[0], name)
+            self.assertNotIn("\n", ops)
+            self.assertTrue(rows.ROWS[base]["fixture"], name)
+
+
+class Profiles(unittest.TestCase):
+    def test_every_member_is_a_row(self):
+        names = set(rows.names())
+        for p, (members, what) in rows.PROFILES.items():
+            self.assertTrue(members and what, p)
+            self.assertEqual(set(members) - names, set(), p)
+            self.assertEqual(len(members), len(set(members)), p)
+
+    def test_the_subset_needs_no_writer(self):
+        self.assertFalse([r for r in rows.SUBSET if rows.ROWS[r]["writer"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

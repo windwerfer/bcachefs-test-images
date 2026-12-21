@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""The rows and profiles (docs/rows.md): what each image is made of, never what a reader must make of it.
+
+The image half of winbcachefs's corpus.py ROWS, DEVICE_ROWS, REFUSALS and DAMAGED (bd3971c). What
+stays there: whether export must succeed, casefold aliases, every expected exit code and message.
+Python data, no TOML: any Python 3.9+.
+"""
+
+import os
+
+from . import superblock, trees
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MANIFESTS = os.path.join(ROOT, "manifests")
+
+
+def R(kind, fmt=(), **kw):
+    """A row: generator @kind, extra format arguments, and flags: writer (needs the corpus writer,
+    --writer-bin), devices (image files), empty (formatted without a tree), unclean (the format killed
+    halfway), dirents_min (dirent btree nodes the image must have), tree (the row whose seed and
+    manifest it takes, when not its own), fmt_dev (format arguments before each device), extents
+    (patterns the engine's `list -b extents` must show, else the row tests nothing), locked (formatted
+    with its key in the clear, then locked with a passphrase), fixture (the trees.OPS the fixture
+    applies after format), btree_keys ((btree, pattern) pairs `list -b BTREE` must show), device (a
+    real-partition row: only its tree is made here)."""
+    spec = dict(kind=kind, fmt=list(fmt), writer=False, devices=1, empty=False, unclean=False, dirents_min=0,
+                tree=None, fmt_dev=[], extents=[], locked=False, fixture=None, btree_keys=[], device=False)
+    unknown = set(kw) - set(spec)
+    if unknown:
+        raise TypeError("R(): no such field %s" % ", ".join(sorted(unknown)))
+    spec.update(kw)
+    return spec
+
+
+# format's own passphrase options leave the tree out: the build adds the passphrase.
+ENCRYPTED = ["--encrypted", "--no_passphrase"]
+CHACHA20 = rb"csum chacha20_poly1305"
+
+# Subvolume::to_text and Snapshot::to_text (fs/snapshots/) as `list -b` prints them: a ro and a
+# writable snapshot of the root, a snapshot of another subvolume, a second snapshot tree (a fresh
+# subvolume); for the deep row, a leaf 70 or more levels down.
+SNAPSHOT_KEYS = [("subvolumes", rb"creation_parent 1 fs_parent 1 ro snapshot live"),
+                 ("subvolumes", rb"creation_parent 1 fs_parent 1 snapshot live"),
+                 ("subvolumes", rb"creation_parent ([2-9]|\d\d+) fs_parent \d+ ro snapshot live"),
+                 ("snapshots", rb" tree 2 depth 0 ")]
+DEEP_KEYS = [("snapshots", rb" subvol 1 tree 1 depth (7\d|[89]\d|\d{3,}) skiplist ")]
+
+# Old on-disk milestones: upstream's format refuses --version with --source ("populating ... upgrades
+# it to the current version"), so those images are empty.
+OLD_VERSIONS = ["1.0", "1.1", "1.9", "1.24", "1.33", "1.37"]
+
+ROWS = {
+    "v1.40-plain": R("plain"),
+    # The pure engine panics writing lz4 or gzip at upstream 11c35f7: the corpus writer (the pin plus
+    # writer-fix.patch) writes them.
+    "compress-lz4": R("compressible", ["--compression=lz4"], writer=True, extents=[rb"compress lz4\b"]),
+    "compress-gzip": R("compressible", ["--compression=gzip"], writer=True, extents=[rb"compress gzip\b"]),
+    "compress-zstd": R("compressible", ["--compression=zstd"], extents=[rb"compress zstd\b"]),
+    "names": R("names"),
+    **{"v%s-empty" % v: R("empty", ["--version=" + v], empty=True) for v in OLD_VERSIONS},
+    "unclean": R("many", unclean=True),
+    "casefold": R("casefold", ["--casefold"]),
+    "big-dir": R("bigdir", dirents_min=2),
+    "multi-2dev": R("plain", devices=2),
+    "encrypted": R("plain", ENCRYPTED, tree="v1.40-plain", locked=True, extents=[CHACHA20]),
+    "encrypted-zstd": R("compressible", ENCRYPTED + ["--compression=zstd"], tree="compress-zstd", locked=True,
+                        extents=[CHACHA20, rb"compress zstd\b"]),
+    "encrypted-big-dir": R("bigdir", ENCRYPTED, tree="big-dir", dirents_min=2, locked=True, extents=[CHACHA20]),
+    # subvolumes and snapshots, added by the fixture
+    "snapshots": R("snapshots", fixture="snapshots", btree_keys=SNAPSHOT_KEYS),
+    "snapshots-deep": R("snapshots-deep", fixture="snapshots-deep", btree_keys=SNAPSHOT_KEYS[:1] + DEEP_KEYS),
+}
+
+# winbcachefs's rows on real partitions (its realdev.py): never images; only their trees are made here.
+# Their device-only fields (members, partitions) stay with the consumer.
+DEVICE_ROWS = {
+    "dev-plain": R("bulk", tree="dev-bulk", device=True),
+    "dev-zstd": R("compressible", ["--compression=zstd"], tree="compress-zstd", extents=[rb"compress zstd\b"],
+                  device=True),
+    "dev-lz4": R("compressible", ["--compression=lz4"], writer=True, tree="compress-lz4",
+                 extents=[rb"compress lz4\b"], device=True),
+    **{"dev-" + c: R("bulk", ["--data_checksum=" + c, "--metadata_checksum=" + c], tree="dev-bulk",
+                    extents=[rb"csum %s\b" % c.encode()], device=True)
+       for c in ("crc32c", "crc64", "xxhash")},
+    # format writes most file data once on big members: the small one has both copies
+    "dev-replicas": R("bulk", ["--replicas=2"], devices=2, tree="dev-bulk", device=True),
+    "dev-replicas-small": R("bulk", ["--replicas=2"], devices=2, tree="dev-bulk", fmt_dev=["--fs_size=128M"],
+                            extents=[rb"durability: 2\b"], device=True),
+    "dev-ec": R("bulk", ["--replicas=2", "--erasure_code"], devices=3, tree="dev-bulk",
+                extents=[rb"stripe_ptr: "], device=True),
+    "dev-encrypted-nopass": R("bulk", ENCRYPTED, tree="dev-bulk", extents=[CHACHA20], device=True),
+    "dev-encrypted": R("bulk", ENCRYPTED, tree="dev-bulk", extents=[CHACHA20], locked=True, device=True),
+}
+SPECS = {**ROWS, **DEVICE_ROWS}
+
+# Refusal rows: a copy of the base row's image with its superblock changed by superblock.FUNCTION(img,
+# *ARGS), every copy's checksum made again. (base, function, args)
+REFUSALS = {
+    "future-minor-ok": ("v1.40-plain", "set_version", (1, 99)),
+    "future-incompat": ("v1.40-plain", "set_version_incompat", (1, 99)),
+    "future-major": ("v1.40-plain", "set_version", (2, 0)),
+    "unknown-incompat": ("v1.40-plain", "set_feature", (62,)),
+    "unknown-incompat-hi": ("v1.40-plain", "set_feature", (64,)),
+    # the clean bit cleared on a cleanly written image: its journal holds nothing
+    "clean-bit-cleared": ("v1.40-plain", "clear_clean", ()),
+    # scrypt's N 2^40: its memory cannot be had
+    "scrypt-huge": ("encrypted", "set_scrypt_n", (40,)),
+}
+
+# Damaged rows: a copy of the base row's image, broken by `FIXTURE --damage IMG OPS` with the ops file
+# holding the one line @ops. (base, ops)
+DAMAGED = {
+    "dangling-subvol": ("snapshots", "dangling-subvol /keep/ghost 999"),
+    "subvol-loop": ("snapshots", "subvol-loop /vol/x/back"),
+    "drop-subvol": ("snapshots", "drop-subvol /snaps/s2"),
+}
+
+# winbcachefs's CI rows (corpus.py SUBSET) and its bundle's (BUNDLE_ROWS)
+SUBSET = ("v1.40-plain", "compress-zstd", "names", "v1.37-empty", "casefold", "multi-2dev", "encrypted", "snapshots")
+BUNDLE_ROWS = ("v1.40-plain", "compress-zstd", "names", "v1.37-empty", "casefold", "multi-2dev", "encrypted",
+               "unclean", "snapshots")
+
+# Profiles of the rows above. Android's (smoke, android, android-next) come with their rows (plan S4, S5).
+PROFILES = {
+    "windi-subset": (SUBSET + tuple(REFUSALS), "winbcachefs CI (port-corpus)"),
+    "windi-bundle": (BUNDLE_ROWS + tuple(REFUSALS) + tuple(DAMAGED), "winbcachefs `corpus.py bundle`"),
+    "windi-full": (tuple(ROWS) + tuple(REFUSALS) + tuple(DAMAGED), "winbcachefs `scripts/verify.sh 1`"),
+    "old-versions": (tuple("v%s-empty" % v for v in OLD_VERSIONS), "old on-disk versions"),
+    "compression": (("compress-lz4", "compress-gzip", "compress-zstd"), "compressed extents"),
+    "snapshots": (("snapshots", "snapshots-deep") + tuple(DAMAGED), "subvolumes, snapshots, damaged subvolumes"),
+    "refusals": (tuple(REFUSALS), "superblocks a reader must refuse (or read, future-minor-ok)"),
+    "device-trees": (tuple(DEVICE_ROWS), "trees for real partitions (gen only)"),
+}
+
+
+def names():
+    """Every row name: image rows, device rows, refusal and damaged rows (one namespace)."""
+    return list(ROWS) + list(DEVICE_ROWS) + list(REFUSALS) + list(DAMAGED)
+
+
+def tree_of(row):
+    """The name whose seed @row's tree comes from, and whose manifest it is (manifests/NAME.*)."""
+    return SPECS[row]["tree"] or row
+
+
+def generate(row, d):
+    """@row's tree in @d/tree, its manifest in @d/manifest.tsv (and its ops in @d/ops.txt)."""
+    return trees.gen(tree_of(row), SPECS[row]["kind"], d, SPECS[row]["fixture"])
+
+
+def base_of(name):
+    """The image row a refusal or damaged row is a changed copy of; None for an image row."""
+    if name in REFUSALS:
+        return REFUSALS[name][0]
+    if name in DAMAGED:
+        return DAMAGED[name][0]
+    return None
+
+
+def needs(name):
+    """The programs building @name takes: bcachefs (format), writer, fixture. A device row: none here."""
+    if name in DEVICE_ROWS:
+        return []
+    if name in DAMAGED:  # the base row's, and the fixture for --damage
+        return [n for n in needs(DAMAGED[name][0]) if n != "fixture"] + ["fixture"]
+    if name in REFUSALS:
+        return needs(REFUSALS[name][0])
+    spec = ROWS[name]  # bcachefs formats, or runs the self-checks of what the writer formatted
+    return ["bcachefs"] + (["writer"] if spec["writer"] else []) + (["fixture"] if spec["fixture"] else [])
+
+
+def change_refusal(name, img):
+    """The superblock of the image file @img changed as refusal row @name wants."""
+    _, function, args = REFUSALS[name]
+    getattr(superblock, function)(img, *args)
+
+
+def refusal_change_text(name):
+    _, function, args = REFUSALS[name]
+    return " ".join([function] + [str(a) for a in args])
+
+
+def profile_rows(profile):
+    return list(PROFILES[profile][0])

@@ -1,0 +1,10 @@
+# Images are never in git: bti writes them to a directory outside the checkout.
+*.img
+*.img.gz
+out/
+# S2: the fixture's build (bc-fixture) and its link to the caller's bcachefs-tools
+target/
+fixture/bcachefs-tools
+# python3 -I -m unittest discover writes the test modules' bytecode (bti itself writes none)
+__pycache__/
+*.pyc

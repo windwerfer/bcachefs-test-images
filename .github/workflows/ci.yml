@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Unit tests and committed manifests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Python
+        run: python3 --version
+      - name: Unit tests
+        run: python3 -I -m unittest discover -v tests
+      - name: Python 3.9 syntax floor (every tracked Python file)
+        run: |
+          git ls-files -z -- '*.py' bti | xargs -0 python3 -I -c '
+          import ast, sys
+          for p in sys.argv[1:]:
+              with open(p) as f:
+                  ast.parse(f.read(), p, feature_version=(3, 9))
+          print("%d files parse as Python 3.9" % (len(sys.argv) - 1))'
+      - name: bti check-manifests
+        run: python3 -I ./bti check-manifests
+      - name: Nothing written into the checkout
+        run: |
+          git status --porcelain --ignored -- lib manifests docs bti
+          test -z "$(git status --porcelain --ignored -- lib manifests docs bti)"
+
+  hygiene:
+    name: Hygiene (no images, no file over 5 MiB, SPDX)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: No image and no large file is tracked
+        run: |
+          max=$((5 * 1024 * 1024))
+          bad=0
+          while IFS= read -r -d '' line; do
+            meta=${line%%$'\t'*}
+            path=${line#*$'\t'}
+            size=${meta##* }
+            case "$path" in
+              *.img|*.img.gz|*.img.xz|*.img.zst|*.qcow2|*.vhd|*.vhdx|*.iso|*.raw)
+                echo "::error file=$path::an image file is tracked; images are never in git"
+                bad=1 ;;
+            esac
+            if [ "$size" != "-" ] && [ "$size" -gt "$max" ]; then
+              echo "::error file=$path::$size bytes, over the $max-byte limit"
+              bad=1
+            fi
+          done < <(git ls-tree -r -l -z HEAD)
+          exit "$bad"
+      - name: Every Python file says GPL-2.0-only
+        run: |
+          bad=0
+          while IFS= read -r -d '' f; do
+            if ! head -n 3 -- "$f" | grep -q '^# SPDX-License-Identifier: GPL-2.0-only$'; then
+              echo "::error file=$f::no '# SPDX-License-Identifier: GPL-2.0-only' in its first lines"
+              bad=1
+            fi
+          done < <(git ls-files -z -- '*.py' bti)
+          exit "$bad"
+
+  workflows:
+    name: Lint workflows (actionlint)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: actionlint (pinned release, SHA-256 checked)
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 -o actionlint.tgz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tgz" | sha256sum -c -
+          tar xzf actionlint.tgz actionlint
+          ./actionlint -color
