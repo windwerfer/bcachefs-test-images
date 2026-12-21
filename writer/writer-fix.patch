@@ -1,0 +1,15 @@
+diff --git a/fs/data/compress.rs b/fs/data/compress.rs
+index 7cab355..35c1ddc 100644
+--- a/fs/data/compress.rs
++++ b/fs/data/compress.rs
+@@ -649,8 +649,8 @@ fn init_features(fs: &Fs, sb: &SbLockGuard<'_>, features: SbFeatures) -> Result<
+         return Ok(());
+     }
+ 
+-    let pool = |p: &Late<Mempool<Compress>, SbLock>, size, err: e|
+-        p.init(sb, || Mempool::with_size(1, size)).map_err(|_| fs.err(err));
++    let pool = |p: &Late<Mempool<Compress>, SbLock>, size: usize, err: e|
++        p.init(sb, || Mempool::with_size(1, size.max(1))).map_err(|_| fs.err(err));
+     let pools = &fs.compress;
+     pool(&pools.bounce[READ], extent_max(fs), e::ENOMEM_compression_bounce_read_init)?;
+     pool(&pools.bounce[WRITE], extent_max(fs), e::ENOMEM_compression_bounce_write_init)?;
