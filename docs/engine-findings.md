@@ -34,7 +34,13 @@ after opening an unclean image. Fix: winbcachefs `patches/0004`.
 ## E2
 
 A superblock section that says it is empty, or longer than the superblock, panics in the repair that runs before the
-validation. A bit flip in a superblock copy is enough. Fix: winbcachefs `patches/0005`.
+validation. Fix: winbcachefs `patches/0005`.
+
+- **When it happens** (corrected on 2026-12-22): not by one flipped bit on an image with metadata checksums, because the
+  checksum is looked at first; that gives a clean error, or a good copy is used. It takes a checksum made again after the damage,
+  or an image whose superblock has none (`--metadata_checksum=none`, and rows such as `v1.33-empty` and `v1.37-empty`); there one
+  flipped bit is enough. With copies of the same `seq` the last one read wins, so good copies do not help.
+- **Evidence:** `bcachefs-upstream-reports`, `reports/E2-superblock-section-length.md`: unmodified upstream, `testing` and `master`.
 
 ## E3
 
