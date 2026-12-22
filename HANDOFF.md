@@ -2,6 +2,80 @@
 
 Newest first; the three newest sessions are kept.
 
+## S4 (Android rows, abfs, diff, matrix), 2026-12-22
+
+Branch `bti-s4`, from `main` 0a67790. Commits: 2d03011 (code, manifests, tests, docs) and this file. Source:
+androidbcachefs 28b849f `scripts/make-test-image.sh` and `scripts/tree-manifest.py` (read only). Plan:
+winbcachefs `docs/agents/plan-shared-corpus.md`, sections 4, 5, 7 and 9 "S4". Answers A1 to A6 as confirmed.
+
+### What S4 delivered
+
+- **Rows** (`rows.ANDROID_ROWS`), each with Android's fixed UUID and its label. The label ends in Android's
+  *kind*, not our row name:
+
+  | Row | Android kind | Label | Entries (v1) | Manifest |
+  |---|---|---|---|---|
+  | `smoke` | `smoke` | `abfs-smoke` | 13 | `smoke.tsv` |
+  | `smoke-zstd` | `compressed` | `abfs-compressed` | 17 | `smoke-zstd.tsv` |
+  | `smoke-encrypted` | `encrypted` | `abfs-encrypted` | 13 | `smoke.tsv` (tree of `smoke`) |
+  | `smoke-many` | `many` | `abfs-many` | 10,014 | `smoke-many.sha256` |
+  | `usb-stick` (256 MiB) | `usb-stick` | `abfs-usb-stick` | 14 | `usb-stick.tsv` |
+
+  The 20 winbcachefs rows are `rows.WINDI_ROWS` now; `ROWS` is both. `windi-full` is still 20 + 7 + 3.
+- **`bti build`**: `--profile smoke` by default; row fields `size`, `passphrase`, `clear_key`. The clear-key copy
+  is in `index.json` as `clear_key`, *not* in `images`. Also new there: `abfs_manifest`, `abfs_skipped` (schema
+  still 1, keys only added). `--reuse` needs the clear-key copy too. `bti pack` takes both files along.
+- **`bti manifest --format abfs`**, **`bti diff`**, **`bti matrix`**: rules in docs/format.md.
+  `manifest.load()` reads either format and refuses an empty or cut-short file, so a reader that died while
+  writing is not "equal".
+- `tests/test_abfs.py` pins the sha256 of Android's own manifest of each kind, so CI notices a row that no
+  longer fits Android without needing its checkout.
+- The README no longer names androidbcachefs (Q3). The name stays in `lib/` only inside the test data itself (the
+  SHAKE seed, `hello.txt`, the passphrase). CI needed no change.
+
+### Decisions in `bti matrix` the plan left open (owner: object if you disagree)
+
+- With several `--truth`, a reader's results are under `DIR/SET/ROW/`, SET being the truth directory's name; with
+  one, under `DIR/ROW/`. Truths are given oldest engine first (checked against `index.json`'s versions).
+- `old`/`PLATFORM-old` has the first set's pin, any other name the last set's. With three or more sets there is
+  no name for a middle pin: such a reader is held to every set.
+- A missing or invalid `outcome.json` fails in every cell, informative ones too: it might hide a crash. A row the
+  truth set itself failed or was blocked on also fails.
+- Refusal rows: `ok` then `refused` fails (`future-minor-ok`). Damaged and hostile rows: any change of class that
+  is not a crash or hang is for review.
+- New against old on an image row is not compared separately: both must equal the truth on the older sets.
+
+### Verification (run 2026-12-22 on this box, on commit 2d03011; ORACLE 1.39.7, Python 3.13.5)
+
+1. **abfs, byte for byte**: `cmp` of `bti gen ROW` + `bti manifest --format abfs` against `tree-manifest.py`:
+   **identical for all 5** (14, 18, 14, 10,015 and 15 lines). The reference trees come from
+   `make-test-image.sh`'s embedded Python, extracted and run as it is. The script itself was **not** run: it
+   applies patches and builds inside androidbcachefs, which was read-only here.
+2. **Default build**, no `--profile` or `--row`: exit 0, **1.587 s** wall (2.485 s on its first run). Limit 30 s.
+3. **`--profile android`**: exit 0, 5 done, **25.2 s** (`smoke-many` 17.4 s). `smoke-encrypted-clear-key.img`,
+   `passphrase` and all five `.abfs.manifest` are there; `index.json` has 2d03011, `dirty: false`.
+4. Beyond the brief: androidbcachefs's prebuilt `abfs-host-smoke` read all five images and the clear-key copy
+   (the locked one with `OUT/ROW/passphrase`). `bti matrix` on its manifests: every image row `=`, exit 0. The
+   clear-key copy's manifest is the locked image's. The images' sha256 did not change.
+5. `./bti check-manifests`: exit 0, 22 trees, 0 failed. `python3 -I -m unittest discover tests`: 132 tests, OK.
+   All 21 Python files parse with `feature_version=(3, 9)`. actionlint and shellcheck 0.10.0: clean.
+6. Regression, just before the commit: `--profile windi-full` with ORACLE and WRITER: 25 done, 0 failed, 5
+   blocked. **The 5 fixture rows were not built**: S2's `/var/tmp/bti-fixture-win` is gone. Their code path is
+   covered only by the stand-in tests in this session.
+7. The four-way table (two sets, old and new readers) ran only on stand-in directories, never with real old and
+   new engines.
+8. winbcachefs and androidbcachefs, and both `bcachefs-tools`: HEAD and `git status --ignored` the same before
+   and after.
+
+### Notes for the next sessions
+
+- **androidbcachefs's switch**: map `--kind` to the rows above. Names differ: `clear-key.img` is
+  `ROW-clear-key.img`, `KIND.manifest` is `ROW.abfs.manifest`, and `.img.sha256` is in `index.json`. A kept
+  `tree/` has no `lost+found` directory (the `.abfs.manifest` lists it).
+- Its script has a sixth kind, `links` (directory symlinks, chains, loops), which the plan and this brief do not
+  have. S5's `symlinks` row should cover it.
+- An engine asks on its inherited stdin for a locked image's passphrase, `show-super` too: always give it a pipe.
+
 ## S2 (build, fixture, writer, profiles), 2026-12-21
 
 Branch `bti-s2`, from `main` 1400f95. Commits: 6a2ea0f (`fixture/`), c4396ad (`writer/`), a3e162a (`bti build`,
