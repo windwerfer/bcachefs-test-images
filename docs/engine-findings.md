@@ -16,10 +16,12 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E1](#e1) | journal replay freed at another layout than allocated | ready | fixed (0004) | not checked | fixed (0003) |
 | [E2](#e2) | superblock repair panics on a section that does not fit | ready | fixed (0005) | not checked | fixed (0004) |
 | [E3](#e3) | damaged keys are dropped and the read still succeeds | being written | affected | not checked | not checked |
-| [E4](#e4) | `first_bucket` past `nbuckets` is accepted | being written | affected | not checked | not checked |
-| [E5](#e5) | a dropped journal key with a btree id above 63 panics | being written | affected | not checked | not checked |
-| [E6](#e6) | panic in `journal/validate.rs:318` | being written | affected | not checked | not checked |
-| [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | being written | affected | not checked | not checked |
+| [E4](#e4) | `first_bucket` past `nbuckets` is accepted | ready | fixed (0006) | not checked | not checked |
+| [E5](#e5) | a dropped journal key with a btree id above 63 panics | ready | fixed (0007) | not checked | not checked |
+| [E6](#e6) | panic in `journal/validate.rs:318` | ready | fixed (0008) | not checked | not checked |
+| [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | not checked | not checked |
+| [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | not checked | not checked |
+| [E9](#e9) | a damaged child pointer keeps the reader busy for ever | being written | affected | not checked | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
 
@@ -51,19 +53,33 @@ in memory, logs "flagging btree ... lost data" and goes on. A reader that does n
 `validate_member()` (`sb/members.rs:373`) subtracts with a wrap and accepts a member whose `first_bucket` is past its
 `nbuckets`. A debug build then panics at `alloc/buckets.rs:1032`. A release build goes on: row `v1.24-empty`, variant
 `flip-05-block16128`, ended with an error, but a two-device image made for it exported files of the right size full of
-zeroes, with exit 0.
+zeroes, with exit 0. Fix: winbcachefs `patches/0006`.
 
 ## E5
 
 A journal key that is dropped as invalid and has a btree id above 63 panics in `data_structures/enum_set.rs:63`, through
-`set_btrees_lost_data_ever`. Release builds panic too. Found by winbcachefs' journal fuzz target.
+`set_btrees_lost_data_ever`. Release builds panic too. Found by winbcachefs' journal fuzz target. Fix: winbcachefs `patches/0007`.
 
 ## E6
 
 `journal/validate.rs:318`, "its size, checked": one flipped bit in a journal entry whose checksum was made again. Release
-builds panic too. Found by the same fuzz target.
+builds panic too. Found by the same fuzz target. Fix: winbcachefs `patches/0008`.
 
 ## E7
 
 `alloc/accounting_mem.rs:531`, `assertion failed: r.validate(..)`: one flipped bit in a journal entry with a wrong
-checksum. Release builds panic too. Found by the same fuzz target.
+checksum. Release builds panic too. Found by the same fuzz target. Fix: winbcachefs `patches/0009`.
+
+## E8
+
+A btree root in the journal or superblock that is damaged: a level out of range, a pointer the node cache cannot hold, or
+one that names another btree's node. The engine panicked in three ways and lost a whole btree without a word in two. Fix:
+winbcachefs `patches/0007` and `0010` to `0012`; take them together and in order. Reviewed on 2026-12-22: 53 sets of healthy
+images, formats 1.0 to 1.35, read the same before and after. To know: with 0010 a damaged snapshots root refuses the whole
+image, also when it has no snapshots and could be read before. A reader still has to look at the recorded loss, see E3.
+
+## E9
+
+A child pointer in a btree node that is a copy of an earlier sibling, or that has its parent's `seq`, makes a walk over the
+btree run for ever at full load. Any reader that lists a directory tree can meet it. Until there is a fix, only a time limit
+helps.
