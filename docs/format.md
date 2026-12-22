@@ -55,7 +55,7 @@ generated tree has none). A `lost+found` inside a snapshot is an entry like any 
 The result is one line per difference. First the paths only in `a`, then those only in `b` (`only in A:
 PATH`). Then, for each path both have, every field of `fields` (default: all six) that differs
 (`PATH: FIELD A X, B Y`). An `mtime` of `-` on either side counts as equal to any mtime.
-(`bti diff`, and its fields shared with the `abfs` projection, come with S4.)
+`bti diff` (below) prints them.
 
 ### What v1 is not
 
@@ -63,6 +63,71 @@ PATH`). Then, for each path both have, every field of `fields` (default: all six
 - On a host whose text files end lines in CRLF, `write_manifest()` writes CRLF (it is frozen as it is).
   The committed and canonical form is LF. `manifest.text()` always gives the LF bytes.
 - A v2, if one is ever needed, gets a new header line, and `bti manifest --format v1` keeps writing v1.
+
+## The `abfs` projection
+
+Another consumer's manifest format, unchanged. `bti manifest --format abfs FILE` writes it from a v1
+manifest, and `bti build` writes it as `OUT/ROW/ROW.abfs.manifest`. It has no header; one line per entry,
+sorted by the raw path bytes:
+
+```
+TYPE\tSIZE\tSHA256\tPATH\tTARGET\n
+d     -     -                      PATH   -
+f     bytes sha256 of the content  PATH   -
+l     bytes sha256 of the target   PATH   TARGET
+```
+
+- `PATH` and `TARGET` are the bytes they are: nothing is escaped.
+- `perm` and `mtime` are dropped. A symlink's `sha256`, `-` in v1, is that of its target's bytes.
+- The root's `lost+found`, which v1 leaves out, is there: `d\t-\t-\tlost+found\t-\n`, in its sorted place.
+- It cannot carry a path or target that holds a tab or a newline (the row `names`), nor a kind other than
+  `d`, `f` and `l` (the FIFO of `v1.40-plain`). `bti manifest --format abfs` then writes nothing on stdout,
+  names the entry and exits 1. `bti build` writes no `ROW.abfs.manifest` and records why (`abfs_skipped`).
+
+The `android` rows' projections are byte for byte what their consumer's own scripts make of the same trees
+(`tests/test_abfs.py` holds their sha256).
+
+## `bti diff [--fields LIST] A B`
+
+Compares two manifests, each v1 or abfs (told apart by v1's header line). Two v1 manifests are compared on
+all six fields; otherwise both as the abfs projection has them, on `kind`, `size`, `sha256` and `target`
+(a v1 side gets its `lost+found` and its symlinks' sha256 first). `--fields` names fewer, comma-separated:
+`path` (always compared), `type` or `kind`, `perm`, `size`, `mtime`, `sha256`, `target`. The output is
+`manifest.diff`'s lines and a count of the paths that differ. Exit codes: 0 equal (nothing printed), 1
+different, 2 usage: a file that is no manifest (or is empty, or cut short), or a field not both have.
+
+## `bti matrix --truth DIR [--truth DIR]... --reader NAME=DIR [--reader NAME=DIR]...`
+
+What several readers made of one or more image sets, against generator truth. A **set** is a `bti build`
+output, named by its directory's name. Give the sets oldest engine first (refused when the versions in
+`index.json` say otherwise). A **reader** is a directory its consumer filled; `bti` runs no reader:
+
+```
+DIR/ROW/outcome.json         {"class": "ok" | "refused" | "crash" | "hang", "code": N}
+DIR/ROW/manifest.tsv         class ok, rows with a tree: what it read, as v1 ...
+DIR/ROW/ROW.abfs.manifest    ... or as abfs (manifest.tsv wins if both are there)
+```
+
+With several sets, these lie under `DIR/SET/`. A row only readers have (a hostile variant from `bti
+mutate`, say) gets a line too, of type `extra`.
+
+A reader named `old` or `PLATFORM-old` was built from the first set's engine; every other reader from the
+last set's. Each cell is `=` (equal to the truth on the fields both manifests have), `≠ N` (N paths
+differ), or the class. `!` marks a failed cell, `?` one to review, and `(...)` an informative one.
+
+| Cell | Rule |
+|---|---|
+| any | fails on `crash` or `hang`, or without a valid `outcome.json` (`missing`, `invalid`) |
+| **required**: a reader on a set of its own engine or an older one | an image row must be `=`; `refused`, `≠ N`, `no manifest` and `bad manifest` fail |
+| **informative**: an old reader on a newer set | an image row's other outcomes are only printed: refusing a newer version is fine |
+| refusal row, `PLATFORM-old` against `PLATFORM-new` | `ok` then `refused` fails; `refused` then `ok` is for review |
+| damaged or extra row, the same two | any other change of class is for review |
+
+A refusal, damaged or extra row has no truth, so only its class counts, and what the class *should* be is
+the consumer's to check. On an image row a new reader is not compared with the old one: on an older set
+both must equal the truth, so they equal each other. A row the set itself failed to build, or whose
+manifest is not the one `index.json` describes, is `no truth` and fails. Exit codes: 0 no failure, 1 a
+failure, 2 usage. Images are not compared: their bytes are not reproducible.
 
 ## `bti gen ROW DIR`
 
@@ -124,9 +189,16 @@ OUT/index.json                       what was built, by what (below)
 OUT/ROW/ROW.img                      one image file; ROW-0.img ROW-1.img ... for a row of several devices
 OUT/ROW/manifest.tsv                 rows with a tree: its v1 manifest (equal to manifests/TREE.tsv, or to its sha256)
 OUT/ROW/ops.txt                      fixture rows: their ops; damaged rows: the one --damage line
-OUT/ROW/passphrase                   locked rows, and refusal rows made from one: `test-only passphrase\n`
+OUT/ROW/ROW.abfs.manifest            rows with a tree the abfs projection can carry
+OUT/ROW/passphrase                   locked rows, and refusal rows made from one: the row's passphrase and `\n`
+OUT/ROW/ROW-clear-key.img            clear_key rows: the image before set-passphrase; opens without a passphrase
 OUT/ROW/tree/                        only with --keep-tree
 ```
+
+Without `--profile` or `--row` it builds the profile `smoke`. The passphrase is `test-only passphrase`
+unless the row has its own (`lib/bti/rows.py`); it protects nothing. An image is 64 MiB unless the row has a
+size. The `android` rows have a fixed UUID and label, so their images must not be used together where a
+UUID has to be unique. A kept `tree/` has no `lost+found`.
 
 These are winbcachefs's `corpus.py` paths (`WORK/ROW/ROW.img`, `WORK/ROW/manifest.tsv`), so its check half
 can take `OUT` as its `WORK`. A refusal or damaged row is `OUT/NAME/NAME.img`: a copy of its base row's
@@ -158,14 +230,17 @@ JSON, keys sorted, indented by one space, ending in a newline. Schema 1:
    "needs": ["bcachefs", "writer", "fixture"],            the engines the row takes
    "images": [{"name", "sha256", "bytes"}],
    "manifest": "ROW/manifest.tsv" | null, "manifest_sha256": HEX | null,
+   "abfs_manifest": "ROW/ROW.abfs.manifest" | null, "abfs_skipped": why the projection cannot carry the row | null,
    "ops": "ROW/ops.txt" | null, "passphrase": "ROW/passphrase" | null,
+   "clear_key": {"name", "sha256", "bytes"} | null,       clear_key rows: ROW-clear-key.img, not one of "images"
    "self_checks": {CHECK: RESULT} | null}}}               null: --no-self-check, or a refusal or damaged row
 ```
 
 The self-checks, run with `--bcachefs-bin` on each image row: `list -b BTREE: PATTERN` (true when the
 row's pattern is in `bcachefs list -b BTREE`, for the `extents` and `btree_keys` of `lib/bti/rows.py`),
 `dirent btree nodes` (`{"min", "got"}`: the `type btree_ptr` lines of `list -b dirents -m nodes`),
-`unclean: clean bit 0, files written`, and `fsck -n` (fixture rows; true when it exits 0). A false one
+`unclean: clean bit 0, files written`, `fsck -n` (fixture rows; true when it exits 0), and
+`clear key: files listed without a passphrase` (clear_key rows). A false one
 fails the row. A consumer uses `images[].sha256` to see that its reads left an image unchanged and that
 a copy arrived whole. **Image bytes are not reproducible** across builds (format writes times and a
 random UUID): only the manifests are.
@@ -178,18 +253,15 @@ picks rows, and a row not built is an error):
 
 ```
 OUT/IMG.img.gz            each image, gzip without a name and with mtime 0, so the same image packs the same
+OUT/ROW-clear-key.img.gz  where the row has one, packed as the images are
 OUT/ROW.tsv               the row's manifest
+OUT/ROW.abfs.manifest     where the row has one
 OUT/ROW.passphrase        where the row has one
 OUT/ROW.ops.txt           where the row has one
-OUT/index.json            DIR's index with only these rows; each image has "file" (its .img.gz), and
-                          "manifest", "passphrase" and "ops" name the files here
+OUT/index.json            DIR's index with only these rows; each image, and "clear_key", has "file" (its
+                          .img.gz), and "manifest", "abfs_manifest", "passphrase" and "ops" name the files here
 ```
 
 Each image's sha256 is checked against `DIR/index.json` before it is packed. Exit codes: 0 done, 1 a row
 not built or an image changed since the build, 2 usage (an unknown row, `OUT` not empty or in this
 checkout).
-
-## Coming later
-
-- S4: the `abfs` projection (`bti manifest --format abfs`, and `OUT/ROW/ROW.abfs.manifest`), which writes
-  Android's manifest format from v1.

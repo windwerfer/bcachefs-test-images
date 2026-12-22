@@ -3,6 +3,7 @@
 
 The image half of winbcachefs's corpus.py ROWS, DEVICE_ROWS, REFUSALS and DAMAGED (bd3971c). What
 stays there: whether export must succeed, casefold aliases, every expected exit code and message.
+ANDROID_ROWS are another consumer's: the trees, format options, UUID and labels of its own image script.
 Python data, no TOML: any Python 3.9+.
 """
 
@@ -14,6 +15,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 MANIFESTS = os.path.join(ROOT, "manifests")
 
 
+# Test-only: it protects generated trees. A row may have its own.
+PASSPHRASE = b"test-only passphrase\n"
+
+
 def R(kind, fmt=(), **kw):
     """A row: generator @kind, extra format arguments, and flags: writer (needs the corpus writer,
     --writer-bin), devices (image files), empty (formatted without a tree), unclean (the format killed
@@ -22,9 +27,12 @@ def R(kind, fmt=(), **kw):
     (patterns the engine's `list -b extents` must show, else the row tests nothing), locked (formatted
     with its key in the clear, then locked with a passphrase), fixture (the trees.OPS the fixture
     applies after format), btree_keys ((btree, pattern) pairs `list -b BTREE` must show), device (a
-    real-partition row: only its tree is made here)."""
+    real-partition row: only its tree is made here), size (bytes of each image file, when not
+    build.IMAGE_SIZE), passphrase (a locked row's line, when not PASSPHRASE), clear_key (a locked row
+    whose image from before set-passphrase is kept as ROW-clear-key.img)."""
     spec = dict(kind=kind, fmt=list(fmt), writer=False, devices=1, empty=False, unclean=False, dirents_min=0,
-                tree=None, fmt_dev=[], extents=[], locked=False, fixture=None, btree_keys=[], device=False)
+                tree=None, fmt_dev=[], extents=[], locked=False, fixture=None, btree_keys=[], device=False,
+                size=None, passphrase=None, clear_key=False)
     unknown = set(kw) - set(spec)
     if unknown:
         raise TypeError("R(): no such field %s" % ", ".join(sorted(unknown)))
@@ -49,7 +57,7 @@ DEEP_KEYS = [("snapshots", rb" subvol 1 tree 1 depth (7\d|[89]\d|\d{3,}) skiplis
 # it to the current version"), so those images are empty.
 OLD_VERSIONS = ["1.0", "1.1", "1.9", "1.24", "1.33", "1.37"]
 
-ROWS = {
+WINDI_ROWS = {
     "v1.40-plain": R("plain"),
     # The pure engine panics writing lz4 or gzip at upstream 11c35f7: the corpus writer (the pin plus
     # writer-fix.patch) writes them.
@@ -70,6 +78,26 @@ ROWS = {
     "snapshots": R("snapshots", fixture="snapshots", btree_keys=SNAPSHOT_KEYS),
     "snapshots-deep": R("snapshots-deep", fixture="snapshots-deep", btree_keys=SNAPSHOT_KEYS[:1] + DEEP_KEYS),
 }
+
+ANDROID_UUID = "8a3c1e52-6b0d-4c3f-9f1e-0123456789ab"
+
+
+def android(kind, label, fmt=(), **kw):
+    """A row with the fixed UUID and the label @label that its consumer's images have."""
+    return R(kind, ["--uuid=" + ANDROID_UUID, "--fs_label=" + label] + list(fmt), **kw)
+
+
+# A label ends in the consumer's own name of the kind, which is not always the row's.
+ANDROID_ROWS = {
+    "smoke": android("smoke", "abfs-smoke"),
+    "smoke-zstd": android("smoke-compressible", "abfs-compressed", ["--compression=zstd"],
+                          extents=[rb"compress zstd\b"]),
+    "smoke-encrypted": android("smoke", "abfs-encrypted", ENCRYPTED, tree="smoke", locked=True, clear_key=True,
+                               passphrase=b"androidbcachefs test passphrase\n", extents=[CHACHA20]),
+    "smoke-many": android("smoke-many", "abfs-many", dirents_min=2),
+    "usb-stick": android("usb-stick", "abfs-usb-stick", size=256 << 20),
+}
+ROWS = {**WINDI_ROWS, **ANDROID_ROWS}
 
 # winbcachefs's rows on real partitions (its realdev.py): never images; only their trees are made here.
 # Their device-only fields (members, partitions) stay with the consumer.
@@ -120,11 +148,15 @@ SUBSET = ("v1.40-plain", "compress-zstd", "names", "v1.37-empty", "casefold", "m
 BUNDLE_ROWS = ("v1.40-plain", "compress-zstd", "names", "v1.37-empty", "casefold", "multi-2dev", "encrypted",
                "unclean", "snapshots")
 
-# Profiles of the rows above. Android's (smoke, android, android-next) come with their rows (plan S4, S5).
+DEFAULT_PROFILE = "smoke"  # what bti build makes when neither --profile nor --row is given
+
+# Profiles of the rows above (android-next comes with its rows, plan S5).
 PROFILES = {
+    "smoke": (("smoke",), "the default of `bti build`: one 64 MiB image, `bcachefs` only"),
+    "android": (tuple(ANDROID_ROWS), "an Android reader: files, directories and symlinks only"),
     "windi-subset": (SUBSET + tuple(REFUSALS), "winbcachefs CI (port-corpus)"),
     "windi-bundle": (BUNDLE_ROWS + tuple(REFUSALS) + tuple(DAMAGED), "winbcachefs `corpus.py bundle`"),
-    "windi-full": (tuple(ROWS) + tuple(REFUSALS) + tuple(DAMAGED), "winbcachefs `scripts/verify.sh 1`"),
+    "windi-full": (tuple(WINDI_ROWS) + tuple(REFUSALS) + tuple(DAMAGED), "winbcachefs `scripts/verify.sh 1`"),
     "old-versions": (tuple("v%s-empty" % v for v in OLD_VERSIONS), "old on-disk versions"),
     "compression": (("compress-lz4", "compress-gzip", "compress-zstd"), "compressed extents"),
     "snapshots": (("snapshots", "snapshots-deep") + tuple(DAMAGED), "subvolumes, snapshots, damaged subvolumes"),
@@ -169,11 +201,19 @@ def needs(name):
     return ["bcachefs"] + (["writer"] if spec["writer"] else []) + (["fixture"] if spec["fixture"] else [])
 
 
+def passphrase(row):
+    """The passphrase line of @row (of its base, for a refusal or damaged row); b"" when it is not locked."""
+    spec = SPECS[base_of(row) or row]
+    return (spec["passphrase"] or PASSPHRASE) if spec["locked"] else b""
+
+
 def flags(spec):
     """The flags of row spec @spec as `bti list` and index.json show them."""
-    out = [f for f in ("writer", "empty", "unclean", "locked") if spec[f]]
+    out = [f for f in ("writer", "empty", "unclean", "locked", "clear_key") if spec[f]]
     if spec["fixture"]:
         out.append("fixture=" + spec["fixture"])
+    if spec["size"]:
+        out.append("size=%dMiB" % (spec["size"] >> 20))
     if spec["dirents_min"]:
         out.append("dirents_min=%d" % spec["dirents_min"])
     if spec["extents"] or spec["btree_keys"]:

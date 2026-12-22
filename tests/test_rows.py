@@ -13,7 +13,7 @@ from bti import rows, superblock, trees
 
 class Rows(unittest.TestCase):
     def test_the_counts_of_winbcachefs(self):
-        self.assertEqual((len(rows.ROWS), len(rows.DEVICE_ROWS), len(rows.REFUSALS), len(rows.DAMAGED)),
+        self.assertEqual((len(rows.WINDI_ROWS), len(rows.DEVICE_ROWS), len(rows.REFUSALS), len(rows.DAMAGED)),
                          (20, 11, 7, 3))
         self.assertEqual(len(rows.profile_rows("windi-full")), 20 + 7 + 3)
 
@@ -54,6 +54,29 @@ class Rows(unittest.TestCase):
         self.assertEqual(rows.needs("snapshots"), ["bcachefs", "fixture"])
         self.assertEqual(rows.needs("drop-subvol"), ["bcachefs", "fixture"])
         self.assertEqual(rows.needs("scrypt-huge"), ["bcachefs"])
+
+
+    def test_the_android_rows(self):
+        """Their consumer's fixed UUID and labels, and only the kinds its manifests can hold."""
+        self.assertEqual(list(rows.ANDROID_ROWS), ["smoke", "smoke-zstd", "smoke-encrypted", "smoke-many",
+                                                   "usb-stick"])
+        self.assertEqual({r: s["fmt"][1] for r, s in rows.ANDROID_ROWS.items()}, {
+            "smoke": "--fs_label=abfs-smoke", "smoke-zstd": "--fs_label=abfs-compressed",
+            "smoke-encrypted": "--fs_label=abfs-encrypted", "smoke-many": "--fs_label=abfs-many",
+            "usb-stick": "--fs_label=abfs-usb-stick"})
+        for row, spec in rows.ANDROID_ROWS.items():
+            self.assertEqual(spec["fmt"][0], "--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab")
+            self.assertEqual(rows.needs(row), ["bcachefs"])
+        self.assertEqual(rows.ROWS["usb-stick"]["size"], 256 << 20)
+
+    def test_passphrases(self):
+        self.assertEqual(rows.passphrase("smoke"), b"")
+        self.assertEqual(rows.passphrase("smoke-encrypted"), b"androidbcachefs test passphrase\n")
+        for row in ("encrypted", "scrypt-huge"):  # a refusal row has its base's
+            self.assertEqual(rows.passphrase(row), b"test-only passphrase\n")
+        for row, spec in rows.SPECS.items():  # neither means anything on a row that is not locked
+            self.assertTrue(spec["locked"] or not (spec["clear_key"] or spec["passphrase"]), row)
+            self.assertFalse(spec["clear_key"] and spec["devices"] > 1, row)
 
 
 class Refusals(unittest.TestCase):
@@ -102,6 +125,11 @@ class Profiles(unittest.TestCase):
             self.assertTrue(members and what, p)
             self.assertEqual(set(members) - names, set(), p)
             self.assertEqual(len(members), len(set(members)), p)
+
+    def test_the_default_and_android(self):
+        self.assertEqual(rows.profile_rows(rows.DEFAULT_PROFILE), ["smoke"])
+        self.assertEqual(rows.profile_rows("android"), list(rows.ANDROID_ROWS))
+        self.assertFalse(set(rows.ANDROID_ROWS) & set(rows.profile_rows("windi-full")))
 
     def test_the_subset_needs_no_writer(self):
         self.assertFalse([r for r in rows.SUBSET if rows.ROWS[r]["writer"]])

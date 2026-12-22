@@ -1,7 +1,7 @@
 # bcachefs-test-images
 
 Seeded test trees, their manifests and the recipes for bcachefs test images, shared by the read-only
-bcachefs ports that test against them (winbcachefs today; androidbcachefs to follow). Every byte, mode and
+bcachefs ports that test against them (winbcachefs and another consumer, an Android reader). Every byte, mode and
 time of a tree comes from a seed, so a row's manifest is the same on every host and is committed here.
 Images are not committed. Each consumer builds them from these recipes with its own pinned `bcachefs`.
 
@@ -12,8 +12,9 @@ Images are not committed. Each consumer builds them from these recipes with its 
 | Session | What | State |
 |---|---|---|
 | S1 | trees, rows, profiles, manifest schema v1, `list`, `gen`, `check-manifests`, `mutate`, `manifest` | done |
-| S2 | `bti build` (format, lock, unclean kill, fixture, damage, self-checks, `index.json`), `bti pack`, the `bc-fixture` crate (`fixture/`), the writer (`writer/`) | here |
-| S4, S5 | Android rows and profiles (`smoke` the default then), the `abfs` manifest projection, `bti diff`/`matrix`; symlink, partition and damaged-dirent rows | later |
+| S2 | `bti build` (format, lock, unclean kill, fixture, damage, self-checks, `index.json`), `bti pack`, the `bc-fixture` crate (`fixture/`), the writer (`writer/`) | done |
+| S4 | the Android rows, profiles `smoke` (the default) and `android`, the `abfs` manifest projection, `bti diff`, `bti matrix` | here |
+| S5 | symlink, partition and damaged-dirent rows | later |
 
 ## The rules
 
@@ -36,6 +37,9 @@ Images are not committed. Each consumer builds them from these recipes with its 
 ./bti mutate IMG /var/tmp/hostile           # 32 truncated and bit-flipped copies, and variants.tsv
 ./bti mutate IMG --list --seed S            # the same variants as lines, nothing written
 ./bti manifest --format v1 FILE             # a v1 manifest, normalized, on stdout
+./bti manifest --format abfs FILE           # its abfs projection: type, size, sha256, path, target, raw bytes
+./bti diff [--fields LIST] A B              # two manifests, v1 or abfs, on the fields both have: exit 0 equal, 1 not
+./bti matrix --truth OUT --reader NAME=DIR  # what readers made of the images of OUT, against generator truth
 ```
 
 Every row is in [docs/rows.md](docs/rows.md), which `./bti list --markdown` writes.
@@ -43,18 +47,21 @@ Every row is in [docs/rows.md](docs/rows.md), which `./bti list --markdown` writ
 ### Building images
 
 ```sh
+./bti build --out /var/tmp/x --bcachefs-bin BIN                            # the default, --profile smoke: seconds
+./bti build --out /var/tmp/x --bcachefs-bin BIN --profile android
 ./bti build --out /var/tmp/x --bcachefs-bin BIN --profile windi-subset     # needs --fixture-bin too (snapshots)
 ./bti build --out /var/tmp/x --bcachefs-bin BIN --writer-bin W --fixture-bin F --profile windi-full
 ./bti build --out /var/tmp/x --bcachefs-bin BIN --row v1.40-plain --row future-major
 ./bti pack --from /var/tmp/x --out /var/tmp/x-packed                       # .img.gz, manifests, index.json
 ```
 
-`bti build` needs `--profile` or `--row` (both repeatable, and they add up); there is no default profile
-until S4 adds `smoke`. Refusal and damaged rows build their base row first. Each row lands in `OUT/ROW/`
-(`ROW.img`, or `ROW-0.img` ... for several devices, `manifest.tsv`, and `ops.txt` or `passphrase` where
-they apply), and `OUT/index.json` records every row, image sha256 and engine
+`--profile` and `--row` are repeatable and add up; with neither, `bti build` takes `--profile smoke` (one
+64 MiB image). Refusal and damaged rows build their base row first. Each row lands in `OUT/ROW/`
+(`ROW.img`, or `ROW-0.img` ... for several devices, `manifest.tsv`, and where they apply `ROW.abfs.manifest`,
+`ops.txt`, `passphrase` and `ROW-clear-key.img`), and `OUT/index.json` records every row, image sha256 and engine
 ([docs/format.md](docs/format.md)). Each image row is self-checked with `--bcachefs-bin`: the extents and
-keys it is named for, its dirent btree nodes, the unclean state, `fsck -n` after the fixture.
+keys it is named for, its dirent btree nodes, the unclean state, `fsck -n` after the fixture, a clear-key
+copy that opens without a passphrase.
 `--reuse` takes the images already in `OUT`, `--no-self-check` skips the checks, `--keep-tree` keeps
 `OUT/ROW/tree`. Exit codes: 0 done, 1 a row failed (its build or a self-check), 2 usage, 3 blocked (a row
 needs an engine that was not given; the message says how to get it). Image bytes are not reproducible
@@ -75,7 +82,7 @@ The engines, all the caller's:
   `.cargo/config.toml`, and builds `--locked` in the target directory (`--target-dir` or
   `$CARGO_TARGET_DIR`, outside this checkout and DIR). DIR is only read. `--test ORACLE` also runs the
   crate's tests, its oracle test against the `bcachefs` binary ORACLE (`BC_FIXTURE_ORACLE`; winbcachefs's
-  `BCW_ORACLE` is read too). It is known to build against winbcachefs's and androidbcachefs's patched
+  `BCW_ORACLE` is read too). It is known to build against both consumers' patched
   trees. One build at a time per checkout (the link and the lock are shared).
 
 A consumer pins a commit of this repository and calls `bti` from a checkout of it. For example, with
@@ -86,11 +93,23 @@ git -C ../bcachefs-test-images checkout "$PINNED_SHA"
 python3 -I ../bcachefs-test-images/bti gen names "$WORK/names"
 ```
 
-And with androidbcachefs, the trees its rows will share once S4 adds them:
+And with another consumer, whose reader writes `abfs` manifests:
 
 ```sh
-python3 -I ../bcachefs-test-images/bti list --profile old-versions
-python3 -I ../bcachefs-test-images/bti gen v1.37-empty /var/tmp/abfs/images/v1.37-empty
+python3 -I ../bcachefs-test-images/bti build --profile android --bcachefs-bin "$BIN" --out "$WORK/images"
+python3 -I ../bcachefs-test-images/bti diff "$WORK/images/smoke/manifest.tsv" "$WORK/read/smoke.manifest"
+```
+
+### Comparing readers
+
+`bti matrix` prints one table per image set, row by reader, and exits 1 when a required cell failed. It runs
+no reader: each consumer leaves an `outcome.json`, and a manifest of what it read, per row
+([docs/format.md](docs/format.md)). For a rebase, old and new engine on two platforms:
+
+```sh
+./bti build --bcachefs-bin OLD --out /var/tmp/m/old-set && ./bti build --bcachefs-bin NEW --out /var/tmp/m/new-set
+./bti matrix --truth /var/tmp/m/old-set --truth /var/tmp/m/new-set \
+  --reader linux-old=R1 --reader linux-new=R2 --reader windows-old=R3 --reader windows-new=R4
 ```
 
 ## Tests

@@ -39,7 +39,7 @@ The workflow is linted with actionlint, the shell scripts with shellcheck. Every
 
 ```
 bti                 entry point (python3 -I safe)
-lib/bti/            cli, rows (ROWS, PROFILES), trees, manifest (v1), superblock, hostile, build, pack
+lib/bti/            cli, rows (ROWS, PROFILES), trees, manifest (v1), superblock, hostile, build, pack, matrix
 manifests/          committed manifests, checked by `bti check-manifests`
 fixture/            the bc-fixture crate; fixture/build.sh --tools DIR builds it against a bcachefs-tools
 writer/             build-writer.sh (the pin as arguments) and writer-fix.patch

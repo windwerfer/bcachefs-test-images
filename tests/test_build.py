@@ -122,6 +122,10 @@ elif args[0] == "format":
     for img in [a for a in args[1:] if not a.startswith("--")]:
         with open(img, "r+b") as f:
             f.write(sb)
+elif args[0] == "set-passphrase":
+    with open(args[1], "r+b") as f:
+        f.seek(-6, 2)
+        f.write(b"LOCKED")
 elif args[0] == "list":
     btree = args[2]
     if btree not in conf.get("bare", []):
@@ -300,9 +304,79 @@ class Build(unittest.TestCase):
         self.assertEqual({r: e["status"] for r, e in self.index()["rows"].items()},
                          {"v1.40-plain": "built", "future-major": "built"})
 
+    def test_the_default_is_the_smoke_profile(self):
+        code, out, _ = self.build(engines=("bcachefs",))
+        self.assertEqual(code, 0, out)
+        index = self.index()
+        self.assertEqual({r: e["profile"] for r, e in index["rows"].items()}, {"smoke": "smoke"})
+        self.assertIn("--fs_label=abfs-smoke", self.e.calls("bcachefs")[1])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.out, "smoke"))),
+                         ["manifest.tsv", "smoke.abfs.manifest", "smoke.img"])
+
+    def test_a_clear_key_row(self):
+        row = "smoke-encrypted"
+        d = os.path.join(self.out, row)
+        img, clear = os.path.join(d, row + ".img"), os.path.join(d, row + "-clear-key.img")
+        code, out, _ = self.build("--row", row)
+        self.assertEqual(code, 0, out)
+        with open(img, "rb") as f, open(clear, "rb") as g:
+            locked, before = f.read(), g.read()
+        self.assertEqual((locked[-6:], before[-6:]), (b"LOCKED", bytes(6)))  # copied before set-passphrase
+        phrase = b"androidbcachefs test passphrase\n"
+        with open(os.path.join(d, "passphrase"), "rb") as f:
+            self.assertEqual(f.read(), phrase)
+        calls = self.e.calls("bcachefs")
+        self.assertEqual([c for c in calls if c[1] == "set-passphrase"],
+                         [["bcachefs", "set-passphrase", img, phrase.decode()]])
+        self.assertEqual([c[-1] for c in calls if c[1] == "list" and clear in c], [""])
+        e = self.index()["rows"][row]
+        self.assertEqual([i["name"] for i in e["images"]], [row + ".img"])
+        self.assertEqual(e["clear_key"], {"name": row + "-clear-key.img", "sha256": build.file_sha(clear),
+                                          "bytes": SIZE})
+        self.assertIs(e["self_checks"]["clear key: files listed without a passphrase"], True)
+        self.assertIn("reused", self.build("--row", row, "--reuse")[1])
+        os.remove(clear)  # half of the row's images is not enough to reuse it
+        self.assertIn("built", self.build("--row", row, "--reuse")[1])
+        self.assertTrue(os.path.exists(clear))
+        self.e.conf("bcachefs", bare=["dirents"])
+        code, out, _ = self.build("--row", row)
+        self.assertEqual(code, 1)
+        self.assertIn("smoke-encrypted-clear-key.img does not open without a passphrase", out)
+        self.e.conf("bcachefs")
+        self.assertEqual(self.build("--row", row)[0], 0)
+        code, out, err = run("pack", "--out", os.path.join(self.tmp, "p"), "--from", self.out)
+        self.assertEqual(code, 0, err)
+        packed = build.read_index(os.path.join(self.tmp, "p"))["rows"][row]
+        self.assertEqual((packed["clear_key"]["file"], packed["abfs_manifest"], len(packed["images"])),
+                         (row + "-clear-key.img.gz", row + ".abfs.manifest", 1))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "p"))), [
+            "index.json"] + [row + s for s in ("-clear-key.img.gz", ".abfs.manifest", ".img.gz", ".passphrase",
+                                               ".tsv")])
+
+    def test_a_row_s_own_image_size(self):
+        with mock.patch.dict(rows.ROWS["smoke"], size=2 * SIZE):
+            self.assertEqual(self.build("--row", "smoke")[0], 0)
+        self.assertEqual(self.index()["rows"]["smoke"]["images"][0]["bytes"], 2 * SIZE)
+
+    def test_the_abfs_manifest_where_the_format_can_carry_the_row(self):
+        stale = os.path.join(self.out, "names", "names.abfs.manifest")
+        os.makedirs(os.path.dirname(stale))
+        with open(stale, "w"):
+            pass
+        code, out, _ = self.build("--row", "smoke", "--row", "names", "--row", "future-major")
+        self.assertEqual(code, 0, out)
+        got = {r: (e["abfs_manifest"], e["abfs_skipped"]) for r, e in self.index()["rows"].items()}
+        self.assertEqual(got["smoke"], ("smoke/smoke.abfs.manifest", None))
+        self.assertEqual(got["future-major"], (None, None))  # no manifest of its own
+        self.assertIsNone(got["names"][0])
+        self.assertIn("a tab or newline in its path", got["names"][1])
+        self.assertIn("special-fifo: kind p", got["v1.40-plain"][1])
+        self.assertFalse(os.path.exists(stale))
+        with open(os.path.join(self.out, "smoke", "smoke.abfs.manifest"), "rb") as f:
+            self.assertIn(b"\nd\t-\t-\tlost+found\t-\n", f.read())
+
     def test_what_build_refuses(self):
         for argv, want in ((["--row", "names"], None),
-                           ([], "give --profile P or --row R"),
                            (["--row", "dev-plain"], "device rows are trees only"),
                            (["--row", "nope"], "no such row: nope"),
                            (["--profile", "nope"], "no such profile: nope"),
@@ -324,7 +398,7 @@ class Select(unittest.TestCase):
     def test_windi_full_is_20_7_3_and_bases_come_first(self):
         order, profile_of, asked = build.select(["windi-full"], [])
         self.assertEqual(len(order), 30)
-        self.assertEqual(order, list(rows.ROWS) + list(rows.REFUSALS) + list(rows.DAMAGED))
+        self.assertEqual(order, list(rows.WINDI_ROWS) + list(rows.REFUSALS) + list(rows.DAMAGED))
         self.assertEqual(set(profile_of.values()), {"windi-full"})
         self.assertEqual(asked, set(order))
 
@@ -381,6 +455,7 @@ class Pack(unittest.TestCase):
         self.assertEqual(index["rows"]["encrypted"]["passphrase"], "encrypted.passphrase")
         self.assertEqual(sorted(os.listdir(path)), sorted(names + [
             "index.json", "v1.40-plain.tsv", "encrypted.tsv", "multi-2dev.tsv", "encrypted.passphrase"]))
+        self.assertIsNone(index["rows"]["encrypted"]["abfs_manifest"])  # its FIFO
         # the same bytes every time
         code, _, _, again = self.pack("again")
         for name in os.listdir(path):

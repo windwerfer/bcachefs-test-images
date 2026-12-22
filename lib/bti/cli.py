@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """bti: the shared bcachefs test-image generator's command line (README.md, docs/format.md).
 
-Exit codes: 0 done, 1 a check failed (or a row's build or self-check), 2 usage (an unknown row, a refused
-path, wrong arguments), 3 blocked (bti build: a row needs an engine that was not given).
+Exit codes: 0 done, 1 a check failed (or a row's build or self-check; bti diff: the manifests differ), 2
+usage (an unknown row, a refused path, wrong arguments), 3 blocked (bti build: a row needs an engine that
+was not given).
 """
 
 import argparse
@@ -10,7 +11,7 @@ import os
 import sys
 import tempfile
 
-from . import build, hostile, manifest, pack, rows
+from . import build, hostile, manifest, matrix, pack, rows
 
 # --out and the like never point here (plan: images live outside git, and never on a device)
 FORBIDDEN = ("/dev", "/host-dev", "/proc", "/sys")
@@ -220,36 +221,67 @@ def cmd_mutate(args):
     return 0
 
 
-# manifest
+# manifest, diff, matrix
 
 def cmd_manifest(args):
     try:
-        with open(args.file, "rb") as f:
-            if f.readline() != manifest.HEADER.encode():
-                raise ValueError("its first line is not the v1 header")
-        m = manifest.read_manifest(args.file)
-    except (OSError, ValueError, IndexError, UnicodeDecodeError) as e:
+        fmt, m = manifest.load(args.file)
+        if fmt != "v1":
+            raise ValueError("its first line is not the v1 header")
+    except (OSError, ValueError) as e:
         print("manifest: %s: not a v1 manifest: %s" % (args.file, e), file=sys.stderr)
         return 1
+    try:
+        data = manifest.text(m) if args.format == "v1" else manifest.abfs_text(m)
+    except manifest.Unrepresentable as e:
+        print("manifest: %s: the abfs format cannot carry it: %s" % (args.file, e), file=sys.stderr)
+        return 1
     sys.stdout.flush()
-    sys.stdout.buffer.write(manifest.text(m))
+    sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
     return 0
+
+
+def cmd_diff(args):
+    loaded = []
+    for path in (args.a, args.b):
+        try:
+            loaded.append(manifest.load(path))
+        except (OSError, ValueError) as e:
+            raise Usage("diff: %s: not a manifest: %s" % (path, e))
+    try:
+        a, b, fields = manifest.common(*loaded, fields=args.fields.split(",") if args.fields is not None else None)
+    except ValueError as e:
+        raise Usage("diff: --fields: %s" % e)
+    lines = manifest.diff(a, b, fields)
+    if lines:
+        sys.stdout.write("".join(line + "\n" for line in lines))
+        print("bti diff: %d paths differ (A %s, %d entries; B %s, %d entries)" % (
+            len(manifest.differing(a, b, fields)), args.a, len(a), args.b, len(b)))
+    return 1 if lines else 0
+
+
+def cmd_matrix(args):
+    if hasattr(sys.stdout, "reconfigure"):  # a locale without the not-equal sign prints \\u2260
+        sys.stdout.reconfigure(errors="backslashreplace")
+    try:
+        return matrix.matrix(args.truth, args.reader, sys.stdout)
+    except matrix.Bad as e:
+        raise Usage("matrix: %s" % e)
 
 
 # build, pack
 
 def cmd_build(args):
-    if not args.profile and not args.row:
-        raise Usage("build: give --profile P or --row R (bti list); there is no default profile yet")
+    profiles = args.profile or ([] if args.row else [rows.DEFAULT_PROFILE])
     out = outside(args.out, "--out")
     try:
-        build.select(args.profile, args.row)
+        build.select(profiles, args.row)
     except (KeyError, ValueError) as e:
         raise Usage(e.args[0])
     if os.path.exists(out) and not os.path.isdir(out):
         raise Usage("--out %s: not a directory" % out)
-    return build.build(out, args.profile, args.row, bcachefs=args.bcachefs_bin, writer=args.writer_bin,
+    return build.build(out, profiles, args.row, bcachefs=args.bcachefs_bin, writer=args.writer_bin,
                        fixture=args.fixture_bin, reuse=args.reuse, self_check=not args.no_self_check,
                        keep_tree=args.keep_tree)
 
@@ -294,7 +326,8 @@ def parser():
     s.set_defaults(run=cmd_mutate)
     s = sub.add_parser("build", help="images of the rows asked for, their manifests and OUT/index.json")
     s.add_argument("--out", required=True, metavar="DIR", help="the output directory (outside this checkout)")
-    s.add_argument("--profile", action="append", default=[], metavar="P", help="the rows of profile P (repeatable)")
+    s.add_argument("--profile", action="append", default=[], metavar="P", help="the rows of profile P (repeatable; "
+                   "default without --row: %s)" % rows.DEFAULT_PROFILE)
     s.add_argument("--row", action="append", default=[], metavar="R", help="row R (repeatable; adds to --profile)")
     s.add_argument("--bcachefs-bin", metavar="BIN", help="formats every row and runs the self-checks")
     s.add_argument("--writer-bin", metavar="BIN", help="formats the writer rows (writer/build-writer.sh)")
@@ -309,9 +342,22 @@ def parser():
     s.add_argument("--row", action="append", default=[], metavar="R", help="only row R (repeatable)")
     s.set_defaults(run=cmd_pack)
     s = sub.add_parser("manifest", help="a manifest on stdout in the format given")
-    s.add_argument("--format", required=True, choices=["v1"], help="v1 (abfs comes with S4)")
-    s.add_argument("file", metavar="FILE")
+    s.add_argument("--format", required=True, choices=["v1", "abfs"],
+                   help="v1, or its abfs projection (type, size, sha256, path, target; raw bytes)")
+    s.add_argument("file", metavar="FILE", help="a v1 manifest")
     s.set_defaults(run=cmd_manifest)
+    s = sub.add_parser("diff", help="two manifests (v1 or abfs) compared on the fields both have")
+    s.add_argument("--fields", metavar="LIST", help="only these, comma-separated: path, type (or kind), perm, size, "
+                                                    "mtime, sha256, target")
+    s.add_argument("a", metavar="A")
+    s.add_argument("b", metavar="B")
+    s.set_defaults(run=cmd_diff)
+    s = sub.add_parser("matrix", help="what each reader made of each image set, against generator truth")
+    s.add_argument("--truth", action="append", required=True, metavar="DIR",
+                   help="a bti build output (repeatable, the oldest engine's first)")
+    s.add_argument("--reader", action="append", required=True, metavar="NAME=DIR",
+                   help="a reader's results (repeatable); NAME-old and NAME-new are compared")
+    s.set_defaults(run=cmd_matrix)
     return p
 
 

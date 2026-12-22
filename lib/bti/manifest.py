@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Manifest schema v1 (docs/format.md): a tree's manifest, its escaping, its writer and reader, and
-diff().
+"""Manifest schema v1 (docs/format.md): a tree's manifest, its escaping, its writer and reader; its abfs
+projection, that format's reader; diff() and compare().
 
 v1 is frozen. kind_of(), manifest(), esc(), unesc(), write_manifest() and read_manifest() are
 winbcachefs's trees.py ones (bd3971c), moved here unchanged; trees.py imports them back. Stdlib only
@@ -14,6 +14,9 @@ import stat
 HEADER = "# path\tkind\tperm\tsize\tmtime\tsha256\ttarget (bytes as \\xHH)\n"
 FIELDS = ("kind", "perm", "size", "mtime", "sha256", "target")
 KINDS = "dfplcbs"
+ABFS_FIELDS = ("kind", "size", "sha256", "target")  # what the abfs projection keeps
+ABFS_KINDS = "dfl"
+LOST_FOUND = b"lost+found"
 # A manifest of more entries is committed as its sha256 only (manifests/ROW.sha256).
 INLINE_MAX = 500
 UNKNOWN = "-"  # an mtime no reader can know: diff() takes it as equal to any
@@ -104,12 +107,116 @@ def sha256_line(data):
     return (hashlib.sha256(data).hexdigest() + "\n").encode("ascii")
 
 
+class Unrepresentable(ValueError):
+    """A manifest the abfs projection cannot carry."""
+
+
+def to_abfs(m):
+    """The entries of v1 manifest @m with the fields the abfs projection keeps, as read_abfs() gives them:
+    a symlink's sha256 is its target's, and the root's lost+found, which v1 leaves out, is there."""
+    out = {LOST_FOUND: {"kind": "d", "size": 0, "sha256": "-", "target": None}}
+    for p, e in m.items():
+        sha = hashlib.sha256(e["target"] or b"").hexdigest() if e["kind"] == "l" else e["sha256"]
+        out[p] = {"kind": e["kind"], "size": e["size"], "sha256": sha, "target": e["target"]}
+    return out
+
+
+def abfs_problems(m):
+    """Why the abfs projection cannot carry @m, one line for each entry in the way; [] when it can."""
+    out = []
+    for p, e in sorted(m.items()):
+        if e["kind"] not in ABFS_KINDS:
+            out.append("%s: kind %s, not one of d, f, l" % (esc(p), e["kind"]))
+        for what, b in (("path", p), ("symlink target", e["target"] or b"")):
+            if b"\t" in b or b"\n" in b:
+                out.append("%s: a tab or newline in its %s" % (esc(p), what))
+    return out
+
+
+def abfs_text(m):
+    """The abfs projection of v1 manifest @m: `TYPE\\tSIZE\\tSHA256\\tPATH\\tTARGET\\n` lines, path and target as raw
+    bytes, sorted by path. Raises Unrepresentable."""
+    bad = abfs_problems(m)
+    if bad:
+        raise Unrepresentable("%s%s" % (bad[0], " (and %d more)" % (len(bad) - 1) if len(bad) > 1 else ""))
+    return b"".join(
+        b"\t".join((e["kind"].encode(), b"-" if e["kind"] == "d" else b"%d" % e["size"], e["sha256"].encode(), p,
+                    e["target"] if e["kind"] == "l" else b"-")) + b"\n"
+        for p, e in sorted(to_abfs(m).items()))
+
+
+def read_abfs(data):
+    """path -> dict(kind, size, sha256, target) of the abfs manifest bytes @data. Raises ValueError."""
+    out = {}
+    for n, line in enumerate(data.split(b"\n")[:-1], 1):
+        f = line.split(b"\t")
+        if len(f) != 5 or f[0] not in (b"d", b"f", b"l") or not (f[1] == b"-" if f[0] == b"d" else f[1].isdigit()):
+            raise ValueError("line %d is not TYPE SIZE SHA256 PATH TARGET" % n)
+        if f[3] in out:
+            raise ValueError("line %d: %s is there twice" % (n, esc(f[3])))
+        out[f[3]] = {"kind": f[0].decode(), "size": 0 if f[0] == b"d" else int(f[1]),
+                     "sha256": f[2].decode("ascii", "backslashreplace"), "target": f[4] if f[0] == b"l" else None}
+    return out
+
+
+def load(path):
+    """("v1" or "abfs", entries) of the manifest file @path, told apart by v1's header line. Raises OSError,
+    or ValueError for what is neither, cut short, or holds a path twice."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if not data.endswith(b"\n"):
+        raise ValueError("empty, or its last line is cut short")
+    lines = data.splitlines()
+    if lines[0] != HEADER.encode().rstrip(b"\n"):
+        if lines[0].startswith(b"# "):
+            raise ValueError("its first line is not the v1 header")
+        return "abfs", read_abfs(data)
+    try:
+        m = read_manifest(path)
+    except (IndexError, ValueError) as e:
+        raise ValueError("a line is not v1's: %s" % e)
+    if len(m) != len(lines) - 1:
+        raise ValueError("%d lines, but %d paths" % (len(lines) - 1, len(m)))
+    bad = sorted({e["kind"] for e in m.values()} - set(KINDS))
+    if bad:
+        raise ValueError("no such kind: %s" % ", ".join(bad))
+    return "v1", m
+
+
 def _shown(field, value):
     if field == "perm":
         return "%04o" % value
     if field == "target":
         return esc(value) if value else "-"
     return str(value)
+
+
+def _differ(field, x, y):
+    return x != y and not (field == "mtime" and UNKNOWN in (x, y))
+
+
+def differing(a, b, fields=FIELDS):
+    """The paths only one of @a and @b has, or whose @fields differ (as diff() compares them)."""
+    return sorted(p for p in set(a) | set(b)
+                  if p not in a or p not in b or any(_differ(f, a[p][f], b[p][f]) for f in fields))
+
+
+def common(a, b, fields=None):
+    """(entries of @a, entries of @b, fields) for diff() and differing(), of two load() results: as they are
+    when both are v1, else both as the abfs projection has them. @fields: names to compare instead of all
+    shared ones; "type" is "kind", and "path" is always compared. Raises ValueError for one not shared."""
+    v1 = a[0] == b[0] == "v1"
+    shared = FIELDS if v1 else ABFS_FIELDS
+    if fields is None:
+        fields = shared
+    else:
+        fields = ["kind" if f == "type" else f for f in fields if f != "path"]
+        bad = [f for f in fields if f not in shared]
+        if bad:
+            raise ValueError("%s: not a field %s (those are path, %s)" % (
+                ", ".join(bad), "of v1" if v1 else "both manifests have", ", ".join(shared)))
+    left, right = [m if v1 or fmt == "abfs" else to_abfs(m) for fmt, m in (a, b)]
+    return left, right, fields
 
 
 def diff(a, b, fields=FIELDS, names=("A", "B")):
@@ -123,7 +230,7 @@ def diff(a, b, fields=FIELDS, names=("A", "B")):
     for p in sorted(set(a) & set(b)):
         for f in fields:
             x, y = a[p][f], b[p][f]
-            if x == y or f == "mtime" and UNKNOWN in (x, y):
+            if not _differ(f, x, y):
                 continue
             out.append("%s: %s %s %s, %s %s" % (esc(p), f, names[0], _shown(f, x), names[1], _shown(f, y)))
     return out

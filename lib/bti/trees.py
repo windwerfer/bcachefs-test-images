@@ -142,9 +142,57 @@ def gen_snapshots_deep(root, rng):
     os.makedirs(os.path.join(root, "snaps"))
 
 
+# The smoke kinds: another consumer's trees, the bytes, names and targets as its own script makes them.
+# Data is SHAKE-256 of a fixed seed; the row's rng gives only the times. SMOKE_SEED is part of the bytes.
+SMOKE_SEED = b"androidbcachefs smoke "
+
+
+def shake(name, n):
+    return hashlib.shake_256(SMOKE_SEED + name).digest(n)
+
+
+def gen_smoke(root, rng):
+    for rel, data in (
+            (b"hello.txt", b"Hello from androidbcachefs.\n"),
+            (b"empty", b""),
+            (b"random-1m.bin", shake(b"random-1m", 1 << 20)),
+            (b"large-5m.bin", shake(b"large-5m", (5 << 20) + 123)),
+            (b"nested/top.txt", b"one level down\n"),
+            (b"nested/level1/mid.txt", b"two levels down\n"),
+            (b"nested/level1/level2/deep.txt", b"three levels down\n"),
+            (b"nested/level1/level2/odd-4097.bin", shake(b"odd-4097", 4097)),
+            ("gr\u00fc\u00dfe-\u65e5\u672c.txt".encode(), "Gr\u00fc\u00dfe, \u65e5\u672c\n".encode())):
+        put(root, rel, data, 0o644, rng)
+    link(root, b"link-to-hello", b"hello.txt", rng)
+
+
+def gen_smoke_compressible(root, rng):
+    """gen_smoke, text that compresses well over several extents, zeros, and a file half noise."""
+    gen_smoke(root, rng)
+    lines = b"".join(b"line %06d: the same words again and again\n" % i for i in range(100000))
+    put(root, b"compressible/text-4m.txt", lines, 0o644, rng)
+    put(root, b"compressible/zeroes-3m.bin", bytes(3 << 20), 0o644, rng)
+    put(root, b"compressible/mixed.bin", shake(b"mixed", 300000) + lines[:700000], 0o644, rng)
+
+
+def gen_smoke_many(root, rng):
+    """gen_smoke and 10,000 small files in one directory."""
+    gen_smoke(root, rng)
+    for i in range(10000):
+        put(root, b"many/file-%05d" % i, b"file %d\n" % i, 0o644, rng)
+
+
+def gen_usb_stick(root, rng):
+    """gen_smoke and one large file of an odd length: many full-size reads in a row."""
+    gen_smoke(root, rng)
+    put(root, b"large-128m.bin", shake(b"large-128m", (128 << 20) + 4097), 0o644, rng)
+
+
 GENERATORS = {"plain": gen_plain, "bulk": gen_bulk, "compressible": gen_compressible, "names": gen_names,
               "empty": gen_empty, "many": gen_many, "casefold": gen_casefold, "bigdir": gen_bigdir,
-              "snapshots": gen_snapshots, "snapshots-deep": gen_snapshots_deep}
+              "snapshots": gen_snapshots, "snapshots-deep": gen_snapshots_deep,
+              "smoke": gen_smoke, "smoke-compressible": gen_smoke_compressible, "smoke-many": gen_smoke_many,
+              "usb-stick": gen_usb_stick}
 
 
 # The ops crates/bcw-fixture applies to a formatted image (its ops file: one op per line, words as esc()

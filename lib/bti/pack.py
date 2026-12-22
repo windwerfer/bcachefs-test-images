@@ -3,7 +3,8 @@
 
 From a `bti build` output FROM, into a new or empty directory OUT, flat (as winbcachefs's
 `corpus.py bundle` lays its bundle out): OUT/IMG.img.gz for every image of the rows packed, OUT/ROW.tsv
-(the row's manifest), OUT/ROW.passphrase and OUT/ROW.ops.txt where the row has them, and OUT/index.json:
+(the row's manifest), OUT/ROW.abfs.manifest, OUT/ROW.passphrase and
+OUT/ROW.ops.txt where the row has them, and OUT/index.json:
 FROM's index with only the rows packed, each image naming its "file". Every image is checked against
 FROM's index before it is packed. The gzip bytes are reproducible (no name, mtime 0).
 """
@@ -48,19 +49,21 @@ def pack(out, src, names=()):
     for n in names:
         e = dict(index["rows"][n])
         d = os.path.join(src, n)
-        images = []
-        for img in e["images"]:
+        packs = []
+        for img in e["images"] + ([e["clear_key"]] if e.get("clear_key") else []):
             path = os.path.join(d, img["name"])
             if build.file_sha(path) != img["sha256"]:
                 raise Refused("%s: not the image %s describes (changed since the build)" % (
                     path, os.path.join(src, build.INDEX)), 1)
             gz(path, os.path.join(out, img["name"] + ".gz"))
-            images.append(dict(img, file=img["name"] + ".gz"))
-        e["images"] = images
+            packs.append(dict(img, file=img["name"] + ".gz"))
+        if e.get("clear_key"):
+            e["clear_key"] = packs.pop()
+        e["images"] = packs
         if e["manifest"]:
             shutil.copyfile(os.path.join(src, e["manifest"]), os.path.join(out, n + ".tsv"))
             e["manifest"] = n + ".tsv"
-        for key, suffix in (("passphrase", ".passphrase"), ("ops", ".ops.txt")):
+        for key, suffix in (("abfs_manifest", ".abfs.manifest"), ("passphrase", ".passphrase"), ("ops", ".ops.txt")):
             if e.get(key):
                 shutil.copyfile(os.path.join(src, e[key]), os.path.join(out, n + suffix))
                 e[key] = n + suffix

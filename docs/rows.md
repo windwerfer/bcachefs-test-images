@@ -29,6 +29,11 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 | `encrypted-big-dir` | bigdir | `big-dir` | `--encrypted` `--no_passphrase` | 1 | locked, dirents_min=2, self-checks=1 | bcachefs |
 | `snapshots` | snapshots | `snapshots` |  | 1 | fixture=snapshots, self-checks=4 | bcachefs, fixture |
 | `snapshots-deep` | snapshots-deep | `snapshots-deep` |  | 1 | fixture=snapshots-deep, self-checks=2 | bcachefs, fixture |
+| `smoke` | smoke | `smoke` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-smoke` | 1 |  | bcachefs |
+| `smoke-zstd` | smoke-compressible | `smoke-zstd` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-compressed` `--compression=zstd` | 1 | self-checks=1 | bcachefs |
+| `smoke-encrypted` | smoke | `smoke` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-encrypted` `--encrypted` `--no_passphrase` | 1 | locked, clear_key, self-checks=1 | bcachefs |
+| `smoke-many` | smoke-many | `smoke-many` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-many` | 1 | dirents_min=2 | bcachefs |
+| `usb-stick` | usb-stick | `usb-stick` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-usb-stick` | 1 | size=256MiB | bcachefs |
 
 ## Device rows (their trees only: `bti gen`)
 
@@ -70,6 +75,8 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 
 | Profile | Rows | For |
 |---|---|---|
+| `smoke` | `smoke` | the default of `bti build`: one 64 MiB image, `bcachefs` only |
+| `android` | `smoke` `smoke-zstd` `smoke-encrypted` `smoke-many` `usb-stick` | an Android reader: files, directories and symlinks only |
 | `windi-subset` | `v1.40-plain` `compress-zstd` `names` `v1.37-empty` `casefold` `multi-2dev` `encrypted` `snapshots` `future-minor-ok` `future-incompat` `future-major` `unknown-incompat` `unknown-incompat-hi` `clean-bit-cleared` `scrypt-huge` | winbcachefs CI (port-corpus) |
 | `windi-bundle` | `v1.40-plain` `compress-zstd` `names` `v1.37-empty` `casefold` `multi-2dev` `encrypted` `unclean` `snapshots` `future-minor-ok` `future-incompat` `future-major` `unknown-incompat` `unknown-incompat-hi` `clean-bit-cleared` `scrypt-huge` `dangling-subvol` `subvol-loop` `drop-subvol` | winbcachefs `corpus.py bundle` |
 | `windi-full` | `v1.40-plain` `compress-lz4` `compress-gzip` `compress-zstd` `names` `v1.0-empty` `v1.1-empty` `v1.9-empty` `v1.24-empty` `v1.33-empty` `v1.37-empty` `unclean` `casefold` `big-dir` `multi-2dev` `encrypted` `encrypted-zstd` `encrypted-big-dir` `snapshots` `snapshots-deep` `future-minor-ok` `future-incompat` `future-major` `unknown-incompat` `unknown-incompat-hi` `clean-bit-cleared` `scrypt-huge` `dangling-subvol` `subvol-loop` `drop-subvol` | winbcachefs `scripts/verify.sh 1` |

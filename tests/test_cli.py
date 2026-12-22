@@ -229,8 +229,8 @@ class Manifest(unittest.TestCase):
                 self.assertEqual((code, out), (1, b""), name)
                 self.assertIn("not a v1 manifest", err)
 
-    def test_only_v1_until_s4(self):
-        self.assertEqual(run("manifest", "--format", "abfs", "x")[0], 2)
+    def test_an_unknown_format(self):
+        self.assertEqual(run("manifest", "--format", "v2", "x")[0], 2)
 
 
 class List(unittest.TestCase):
@@ -254,7 +254,7 @@ class List(unittest.TestCase):
 
     def test_usage(self):
         self.assertEqual(run()[0], 2)
-        self.assertEqual(run("build")[0], 2)  # S2
+        self.assertEqual(run("build")[0], 2)  # no --out
 
 
 class EntryPoint(unittest.TestCase):

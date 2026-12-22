@@ -9,8 +9,9 @@ fixture rows and the damage of the damaged rows. A row whose engine was not give
 skipped or passed.
 
 Output, for each row: OUT/ROW/ROW.img (ROW-0.img ROW-1.img ... for several devices), OUT/ROW/manifest.tsv
-(rows with a tree), OUT/ROW/ops.txt (fixture and damaged rows), OUT/ROW/passphrase (locked rows and
-their refusal copies), OUT/ROW/tree/ (with keep_tree). Then OUT/index.json.
+(rows with a tree), OUT/ROW/ROW.abfs.manifest (those the projection can carry), OUT/ROW/ops.txt (fixture and
+damaged rows), OUT/ROW/passphrase (locked rows and their refusal copies), OUT/ROW/ROW-clear-key.img
+(clear_key rows: the image before set-passphrase), OUT/ROW/tree/ (with keep_tree). Then OUT/index.json.
 """
 
 import hashlib
@@ -22,9 +23,9 @@ import subprocess
 import sys
 import time
 
-from . import rows, superblock
+from . import manifest, rows, superblock
 
-PASSPHRASE = b"test-only passphrase\n"  # no secret: it protects generated trees
+PASSPHRASE = rows.PASSPHRASE
 IMAGE_SIZE = 64 << 20
 KILL_AFTER = 0.4  # seconds into an unclean image's format, about a third of its run on winbcachefs's box
 KILL_RETRIES = 5  # rebuilds, each with twice the delay, while the kill lands before the first file
@@ -85,21 +86,23 @@ def images_of(row, d):
     return [os.path.join(d, "%s-%d.img" % (row, i)) for i in range(n)]
 
 
+def clear_key_of(row, d):
+    """The file that keeps @row's image as it was before set-passphrase; None for a row without one."""
+    return os.path.join(d, row + "-clear-key.img") if row in rows.ROWS and rows.ROWS[row]["clear_key"] else None
+
+
 def format_cmd(row, bcachefs, tree, targets):
     spec = rows.SPECS[row]
     devs = [a for t in targets for a in spec["fmt_dev"] + [t]]
     return [bcachefs, "format"] + ([] if spec["empty"] else ["--source=" + tree]) + spec["fmt"] + devs
 
 
-def secret(row):
-    """The passphrase line to give @row's engine runs on stdin (its base's, for a refusal row)."""
-    base = rows.base_of(row) or row
-    return PASSPHRASE if rows.ROWS[base]["locked"] else b""
+secret = rows.passphrase  # the line to give a row's engine runs on stdin
 
 
-def lock(bcachefs, targets):
-    """PASSPHRASE set on a filesystem formatted with its key in the clear."""
-    checked([bcachefs, "set-passphrase"] + targets, secret=PASSPHRASE)
+def lock(bcachefs, targets, passphrase=PASSPHRASE):
+    """@passphrase set on a filesystem formatted with its key in the clear."""
+    checked([bcachefs, "set-passphrase"] + targets, secret=passphrase)
 
 
 def blank(imgs, size):
@@ -149,9 +152,11 @@ def make_row(row, d, engines):
     tree, _ = rows.generate(row, d)
     imgs = images_of(row, d)
     maker = engines["writer"] if spec["writer"] else engines["bcachefs"]
-    make_image(format_cmd(row, maker, tree, imgs), maker, imgs, killed=spec["unclean"])
+    make_image(format_cmd(row, maker, tree, imgs), maker, imgs, killed=spec["unclean"], size=spec["size"])
+    if spec["clear_key"]:
+        shutil.copyfile(imgs[0], clear_key_of(row, d))
     if spec["locked"]:
-        lock(maker, imgs)
+        lock(maker, imgs, secret(row))
     if spec["fixture"]:
         checked([engines["fixture"], imgs[0], os.path.join(d, "ops.txt")])
     return imgs
@@ -177,10 +182,10 @@ def make_damaged(name, d, base_img, fixture):
 
 # the self-checks: the image really is what its row says
 
-def self_checks(row, imgs, bcachefs):
+def self_checks(row, imgs, bcachefs, clear_key=None):
     """{check: result} of image row @row, and the failures. Keys: the `list -b BTREE` patterns of
-    extents/btree_keys, the dirent btree nodes (dirents_min), the unclean row's state, and `fsck -n`
-    on fixture rows."""
+    extents/btree_keys, the dirent btree nodes (dirents_min), the unclean row's state, `fsck -n` on
+    fixture rows, and that the image @clear_key opens without a passphrase."""
     spec, out, bad, listed = rows.ROWS[row], {}, [], {}
     key = secret(row)
     for btree, want in [("extents", e) for e in spec["extents"]] + spec["btree_keys"]:
@@ -207,6 +212,10 @@ def self_checks(row, imgs, bcachefs):
         if r.returncode:
             bad.append("fsck -n exited %d: %s" % (r.returncode, (r.stdout[-300:] + r.stderr[-300:]).decode(
                 errors="replace")))
+    if clear_key:
+        opens = out["clear key: files listed without a passphrase"] = holds_files(bcachefs, [clear_key])
+        if not opens:
+            bad.append("%s does not open without a passphrase" % os.path.basename(clear_key))
     return out, bad
 
 
@@ -278,7 +287,7 @@ def row_entry(row, profile, requested):
     base = rows.base_of(row)
     e = {"profile": profile, "requested": requested, "base": base, "needs": rows.needs(row),
          "images": [], "manifest": None, "manifest_sha256": None, "self_checks": None, "passphrase": None,
-         "ops": None}
+         "ops": None, "clear_key": None, "abfs_manifest": None, "abfs_skipped": None}
     if base:
         e.update(kind="refusal" if row in rows.REFUSALS else "damaged", tree=None, format_args=None, devices=1,
                  flags=[], change=rows.refusal_change_text(row) if row in rows.REFUSALS else rows.DAMAGED[row][1])
@@ -288,6 +297,20 @@ def row_entry(row, profile, requested):
     e.update(kind=spec["kind"], tree=rows.tree_of(row), devices=spec["devices"], flags=rows.flags(spec),
              format_args=format_cmd(row, "bcachefs", "{tree}", names)[1:])
     return e
+
+
+def write_abfs(row, d):
+    """@d/ROW.abfs.manifest, the projection of @d/manifest.tsv: (its path, None), or (None, why it cannot be)."""
+    path = os.path.join(d, row + ".abfs.manifest")
+    try:
+        data = manifest.abfs_text(manifest.read_manifest(os.path.join(d, "manifest.tsv")))
+    except manifest.Unrepresentable as e:
+        if os.path.exists(path):  # an earlier build's
+            os.remove(path)
+        return None, str(e)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path, None
 
 
 def write_index(out, index):
@@ -347,35 +370,40 @@ def build(out, profiles=(), names=(), bcachefs=None, writer=None, fixture=None, 
         try:
             os.makedirs(d, exist_ok=True)
             imgs = images_of(row, d)
+            clear = clear_key_of(row, d)
             # a changed copy is reused only with its base reused
-            take = reuse and all(map(os.path.exists, imgs)) and not (base and base in fresh)
+            there = all(map(os.path.exists, imgs + ([clear] if clear else [])))
+            take = reuse and there and not (base and base in fresh)
             if base:
                 base_img = images_of(base, os.path.join(out, base))[0]
                 if not take and row in rows.REFUSALS:
                     make_refusal(row, d, base_img)
                 elif not take:
                     make_damaged(row, d, base_img, engines["fixture"])
-                if secret(row):
-                    write_passphrase(d)
             else:
                 if take:
                     rows.generate(row, d)
                 else:
                     make_row(row, d, engines)
-                if rows.ROWS[row]["locked"]:
-                    write_passphrase(d)
                 m = os.path.join(d, "manifest.tsv")
                 entry["manifest"] = os.path.relpath(m, out)
                 entry["manifest_sha256"] = file_sha(m)
+                abfs, entry["abfs_skipped"] = write_abfs(row, d)
+                entry["abfs_manifest"] = os.path.relpath(abfs, out) if abfs else None
                 if self_check:
-                    entry["self_checks"], bad = self_checks(row, imgs, engines["bcachefs"])
+                    entry["self_checks"], bad = self_checks(row, imgs, engines["bcachefs"], clear)
                     if bad:
                         raise Failed("self-check: " + "; ".join(bad))
                 if not keep_tree:
                     shutil.rmtree(os.path.join(d, "tree"), ignore_errors=True)
+            if secret(row):
+                with open(os.path.join(d, "passphrase"), "wb") as f:
+                    f.write(secret(row))
             if not take:
                 fresh.add(row)
             entry["images"] = image_entries(imgs)
+            if clear:
+                entry["clear_key"] = image_entries([clear])[0]
             for key, name in (("passphrase", "passphrase"), ("ops", "ops.txt")):
                 if os.path.exists(os.path.join(d, name)):
                     entry[key] = os.path.join(row, name)
@@ -393,8 +421,3 @@ def build(out, profiles=(), names=(), bcachefs=None, writer=None, fixture=None, 
     log.write("bti build: %d rows in %s: %d done, %d failed, %d blocked\n" % (len(order), out, done, failed,
                                                                           blocked))
     return 1 if failed else 3 if blocked else 0
-
-
-def write_passphrase(d):
-    with open(os.path.join(d, "passphrase"), "wb") as f:
-        f.write(PASSPHRASE)
