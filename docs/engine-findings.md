@@ -13,14 +13,14 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 
 | Id | Bug | Fix | Windows | Android | macOS |
 |---|---|---|---|---|---|
-| [E1](#e1) | journal replay freed at another layout than allocated | ready | fixed (0004) | not checked | fixed (0003) |
-| [E2](#e2) | superblock repair panics on a section that does not fit | ready | fixed (0005) | not checked | fixed (0004) |
-| [E3](#e3) | damaged keys are dropped and the read still succeeds | being written | affected | not checked | not checked |
-| [E4](#e4) | `first_bucket` past `nbuckets` is accepted | ready | fixed (0006) | not checked | not checked |
-| [E5](#e5) | a dropped journal key with a btree id above 63 panics | ready | fixed (0007) | not checked | not checked |
-| [E6](#e6) | panic in `journal/validate.rs:318` | ready | fixed (0008) | not checked | not checked |
-| [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | not checked | not checked |
-| [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | not checked | not checked |
+| [E1](#e1) | journal replay freed at another layout than allocated | ready | fixed (0004) | fixed (0011, 2026-12-22) | fixed (0003) |
+| [E2](#e2) | superblock repair panics on a section that does not fit | ready | fixed (0005) | fixed (0012, 2026-12-22) | fixed (0004) |
+| [E3](#e3) | damaged keys are dropped and the read still succeeds | being written | affected | affected (2026-12-22) | not checked |
+| [E4](#e4) | `first_bucket` past `nbuckets` is accepted | ready | fixed (0006) | fixed (0013, 2026-12-22) | not checked |
+| [E5](#e5) | a dropped journal key with a btree id above 63 panics | ready | fixed (0007) | fixed (0014, 2026-12-22) | not checked |
+| [E6](#e6) | panic in `journal/validate.rs:318` | ready | fixed (0008) | fixed (0015, 2026-12-22) | not checked |
+| [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | fixed (0016, 2026-12-22) | not checked |
+| [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
 | [E9](#e9) | a damaged child pointer keeps the reader busy for ever | being written | affected | not checked | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
