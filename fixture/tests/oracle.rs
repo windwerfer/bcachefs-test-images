@@ -155,3 +155,62 @@ fn damage_ops_break_the_image_as_named() {
     assert!(!fsck.status.success(), "fsck -n accepted a damaged image");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_dangling_dirent_names_an_inode_that_does_not_exist() {
+    let Some(oracle) = oracle() else {
+        eprintln!("BC_FIXTURE_ORACLE (or BCW_ORACLE) not set: not run");
+        return;
+    };
+    let dir = scratch_dir("dirent");
+    let img = format(&oracle, &dir);
+    let ops = dir.join("ops.txt");
+    let list = |btree: &str| {
+        let out = run(Command::new(&oracle).args(["list", "-b", btree]).arg(&img));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let damage = || {
+        Command::new(env!("CARGO_BIN_EXE_bc-fixture"))
+            .arg("--damage")
+            .args([&img, &ops])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(&ops, "dangling-dirent /base/ghost 999999\n").unwrap();
+    let out = damage();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let dirents = list("dirents");
+    let ghosts: Vec<_> = dirents
+        .lines()
+        .filter(|l| l.contains(": ghost -> 999999 type reg"))
+        .collect();
+    assert_eq!(ghosts.len(), 1, "{dirents}");
+    // the healthy entry beside it is still there, and nothing made the inode
+    let a = dirents
+        .lines()
+        .find(|l| l.contains(": a -> "))
+        .unwrap_or_else(|| panic!("{dirents}"));
+    assert!(!list("inodes").contains(":999999:"));
+    let fsck = Command::new(&oracle)
+        .args(["fsck", "-n"])
+        .arg(&img)
+        .output()
+        .unwrap();
+    assert!(!fsck.status.success(), "fsck -n accepted a damaged image");
+
+    // an inode that exists is refused: the dirent would not dangle
+    let inum = a
+        .split_once(": a -> ")
+        .and_then(|(_, rest)| rest.split(' ').next())
+        .unwrap();
+    std::fs::write(&ops, format!("dangling-dirent /base/other {inum}\n")).unwrap();
+    let out = damage();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("exists: not a dangling dirent"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

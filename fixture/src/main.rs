@@ -16,7 +16,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: bc-fixture [--damage] IMAGE OPS\n\
     applies the ops file OPS to the bcachefs image file IMAGE (a regular file, never a device);\n\
-    --damage also takes the ops that damage it (dangling-subvol, subvol-loop, drop-subvol)";
+    --damage also takes the ops that damage it (dangling-subvol, dangling-dirent,\n\
+    subvol-loop, drop-subvol)";
 
 /// Exit codes: 0 done, 1 an op or the open failed, 2 usage or a refused image.
 const FAILED: u8 = 1;

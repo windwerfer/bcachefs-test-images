@@ -157,10 +157,14 @@ image:
 | `snapshot SRC DST [ro]` | a snapshot of the subvolume whose root is SRC; `ro`: read-only |
 
 A damaged row's ops file holds the one line of `DAMAGED` in `lib/bti/rows.py`. It is applied with
-`bc-fixture --damage IMG OPS`, which also takes the ops that break an image: `dangling-subvol PATH ID`
-(a subvolume dirent at PATH to subvolume ID, which does not exist), `subvol-loop PATH` (a subvolume dirent
-at PATH, in a subvolume other than the first, to the first: a loop), `drop-subvol PATH` (the subvolume
-key of the subvolume whose root is PATH deleted, its dirent left).
+`bc-fixture --damage IMG OPS`, which also takes the ops that break an image:
+
+| Op | Meaning |
+|---|---|
+| `dangling-subvol PATH ID` | a subvolume dirent at PATH to subvolume ID, which does not exist |
+| `dangling-dirent PATH INUM` | a regular file's dirent at PATH to inode INUM (4097 or more), which does not exist in any snapshot; refused when it does |
+| `subvol-loop PATH` | a subvolume dirent at PATH, in a subvolume other than the first, to the first: a loop |
+| `drop-subvol PATH` | the subvolume key of the subvolume whose root is PATH deleted, its dirent left |
 
 ## `bti mutate IMG OUTDIR`
 

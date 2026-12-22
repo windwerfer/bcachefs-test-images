@@ -62,6 +62,9 @@ pub enum Op {
     /// Damage: a subvolume dirent at @path to subvolume @id, which does not
     /// exist.
     DanglingSubvol { path: ImgPath, id: u32 },
+    /// Damage: a regular file's dirent at @path to inode @inum, which does not
+    /// exist.
+    DanglingDirent { path: ImgPath, inum: u64 },
     /// Damage: a subvolume dirent at @path, in a subvolume other than the
     /// first, to the first: a loop.
     SubvolLoop(ImgPath),
@@ -75,7 +78,10 @@ impl Op {
     pub fn is_damage(&self) -> bool {
         matches!(
             self,
-            Op::DanglingSubvol { .. } | Op::SubvolLoop(_) | Op::DropSubvol(_)
+            Op::DanglingSubvol { .. }
+                | Op::DanglingDirent { .. }
+                | Op::SubvolLoop(_)
+                | Op::DropSubvol(_)
         )
     }
 }
@@ -159,6 +165,15 @@ fn parse_subvol_id(s: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{s}: not a subvolume ID (1..=2147483647)"))
 }
 
+/// An inode number a file may have: above the root directory's, and what a
+/// signed 64-bit reader can hold.
+fn parse_inum(s: &str) -> Result<u64, String> {
+    s.parse::<u64>()
+        .ok()
+        .filter(|i| (4097..=i64::MAX.cast_unsigned()).contains(i))
+        .ok_or_else(|| format!("{s}: not a file's inode number (4097..=9223372036854775807)"))
+}
+
 fn parse_op(words: &[&str]) -> Result<Op, String> {
     let path = |i: usize| -> Result<ImgPath, String> {
         let p = parse_path(words.get(i).copied().unwrap_or_default())?;
@@ -216,6 +231,12 @@ fn parse_op(words: &[&str]) -> Result<Op, String> {
             Ok(Op::DanglingSubvol {
                 path: path(1)?,
                 id: parse_subvol_id(words.get(2).copied().unwrap_or_default())?,
+            })
+        }),
+        "dangling-dirent" => arity(3).and_then(|()| {
+            Ok(Op::DanglingDirent {
+                path: path(1)?,
+                inum: parse_inum(words.get(2).copied().unwrap_or_default())?,
             })
         }),
         "subvol-loop" => arity(2).and_then(|()| Ok(Op::SubvolLoop(path(1)?))),
@@ -343,6 +364,7 @@ mod tests {
     fn damage_ops_parse_only_with_damage() {
         let text = "mkdir /k\n\
             dangling-subvol /k/ghost 999\n\
+            dangling-dirent /k/gone 999999\n\
             subvol-loop /vol/back\n\
             drop-subvol /snaps/s2\n";
         assert_eq!(
@@ -352,6 +374,10 @@ mod tests {
                 Op::DanglingSubvol {
                     path: p(&[b"k", b"ghost"]),
                     id: 999
+                },
+                Op::DanglingDirent {
+                    path: p(&[b"k", b"gone"]),
+                    inum: 999_999
                 },
                 Op::SubvolLoop(p(&[b"vol", b"back"])),
                 Op::DropSubvol(p(&[b"snaps", b"s2"])),
@@ -371,6 +397,12 @@ mod tests {
             ("dangling-subvol /g 2147483648", 1),
             ("dangling-subvol /g x", 1),
             ("dangling-subvol / 5", 1),
+            ("dangling-dirent /g", 1),
+            ("dangling-dirent /g 4096", 1),
+            ("dangling-dirent /g 9223372036854775808", 1),
+            ("dangling-dirent /g x", 1),
+            ("dangling-dirent / 999999", 1),
+            ("mkdir /k\ndangling-dirent /g 999999 1", 2),
             ("subvol-loop", 1),
             ("subvol-loop /a /b", 1),
             ("drop-subvol /", 1),
@@ -384,6 +416,14 @@ mod tests {
                 id: 2_147_483_647
             }]
         );
+        assert_eq!(
+            parse("dangling-dirent /g 9223372036854775807", true).unwrap(),
+            vec![Op::DanglingDirent {
+                path: p(&[b"g"]),
+                inum: i64::MAX.cast_unsigned()
+            }]
+        );
+        assert!(parse("dangling-dirent /g 999999", false).is_err());
     }
 
     #[test]

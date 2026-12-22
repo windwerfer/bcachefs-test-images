@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! The ops applied to an image through fs/: each one its own transaction,
 //! as upstream's src/wrappers/fs.rs and src/commands/fusemount.rs make them.
-//! The damage ops write the keys a bug or a bad disk might leave: a subvolume
-//! dirent to nothing or back at the root, a subvolume key gone.
+//! The damage ops write the keys a bug or a bad disk might leave: a dirent to
+//! no inode, a subvolume dirent to nothing or back at the root, a subvolume
+//! key gone.
 
 use std::ffi::CString;
 use std::path::Path;
@@ -18,6 +19,7 @@ use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::os::rcu::GraceDomain;
 use bcachefs_kernel::posix::dev::dev_t;
 use bcachefs_kernel::posix::dirent::{self, DirentTarget, RenameMode};
+use bcachefs_kernel::posix::dirent_format::DType;
 use bcachefs_kernel::posix::inode::{self, InodeUnpacked, Owner};
 use bcachefs_kernel::posix::inode_format::InodeFlags;
 use bcachefs_kernel::posix::inode_opts::InodeOptChange;
@@ -269,14 +271,24 @@ fn subvol_exists(fs: &Fs, id: u32) -> Result<bool, String> {
         .map_err(|e| err(&format!("subvolume {id}"), &e))
 }
 
-/// A subvolume dirent at @path, a new name, to subvolume @child; nothing
-/// else changed, as a damaged image would have it.
-fn subvol_dirent(fs: &Fs, path: &ImgPath, child: u32) -> Result<(), String> {
+/// Whether any snapshot has an inode @inum.
+fn inode_exists(fs: &Fs, inum: u64) -> Result<bool, String> {
+    let trans = bcachefs_kernel::btree_trans!(fs);
+    match trans.lockrestart_do(|t| inode::find_any_snapshot(t, inum)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.matches(Errno::ENOENT) => Ok(false),
+        Err(e) => Err(err(&format!("inode {inum}"), &e)),
+    }
+}
+
+/// A dirent at @path, a new name, to @target; nothing else changed, as a
+/// damaged image would have it.
+fn bare_dirent(
+    fs: &Fs,
+    path: &ImgPath,
+    target: impl Fn(SubvolInum) -> DirentTarget,
+) -> Result<(), String> {
     let (dir, dir_u, name) = parent(fs, path)?;
-    let target = DirentTarget::Subvol {
-        child,
-        parent: dir.subvol,
-    };
     fs.trans_commit_do(None, CommitFlags::empty(), |t| {
         let mut offset = 0;
         dirent::create(
@@ -284,13 +296,32 @@ fn subvol_dirent(fs: &Fs, path: &ImgPath, child: u32) -> Result<(), String> {
             dir,
             &dir_u,
             OsStr::from_bytes(&name),
-            target,
+            target(dir),
             &mut offset,
             str_hash::SetFlags::MUST_CREATE,
             UpdateTriggerFlags::empty(),
         )
     })
     .map_err(|e| err(&path.to_string(), &e))
+}
+
+/// A subvolume dirent at @path to subvolume @child.
+fn subvol_dirent(fs: &Fs, path: &ImgPath, child: u32) -> Result<(), String> {
+    bare_dirent(fs, path, |dir| DirentTarget::Subvol {
+        child,
+        parent: dir.subvol,
+    })
+}
+
+/// A regular file's dirent at @path to inode @inum, which must not exist.
+fn dangling_dirent(fs: &Fs, path: &ImgPath, inum: u64) -> Result<(), String> {
+    if inode_exists(fs, inum)? {
+        return Err(format!("inode {inum} exists: not a dangling dirent"));
+    }
+    bare_dirent(fs, path, |_| DirentTarget::Inode {
+        inum,
+        d_type: DType::reg,
+    })
 }
 
 fn dangling_subvol(fs: &Fs, path: &ImgPath, id: u32) -> Result<(), String> {
@@ -368,6 +399,7 @@ fn apply(fs: &Fs, op: &Op) -> Result<(), String> {
         Op::Rename { from, to } => rename(fs, from, to),
         Op::Unlink(p) => unlink(fs, p),
         Op::DanglingSubvol { path, id } => dangling_subvol(fs, path, *id),
+        Op::DanglingDirent { path, inum } => dangling_dirent(fs, path, *inum),
         Op::SubvolLoop(p) => subvol_loop(fs, p),
         Op::DropSubvol(p) => drop_subvol(fs, p),
     }
