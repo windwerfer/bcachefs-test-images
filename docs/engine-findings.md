@@ -22,6 +22,8 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | fixed (0016, 2026-12-22) | not checked |
 | [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
 | [E9](#e9) | a damaged child pointer keeps the reader busy for ever | being written | affected | not checked | not checked |
+| [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not checked | affected (2026-12-22) | not checked |
+| [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not checked | affected (2026-12-22) | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
 
@@ -89,3 +91,19 @@ image, also when it has no snapshots and could be read before. A reader still ha
 A child pointer in a btree node that is a copy of an earlier sibling, or that has its parent's `seq`, makes a walk over the
 btree run for ever at full load. Any reader that lists a directory tree can meet it. Until there is a fix, only a time limit
 helps.
+
+## E10
+
+`fs/btree/check_topology.rs:600`, `expect("a root, after topology_check_root()")`: a btree root in the clean section or in
+the journal whose btree id became an unused one below 63. Seen with 40 and 62; 29 is refused cleanly. One flipped bit
+(id ^ 0x20) is enough if the checksum is made again or there is none. Release builds panic too. The fixes for E5 and E8 do
+not cover it: of 3,816 damaged copies read with them, 152 panicked, all here. Found by androidbcachefs on 2026-12-22, with
+read-only options. To see it: change the id of root 17 in the clean section of a cleanly unmounted image to 40.
+
+## E11
+
+The same field, but the new id is that of another btree. With the dirents root of a clean image relabelled as id 3 (one bit,
+checksum made again) the filesystem opens as an empty directory: no error, no "lost data", clean close. The same was seen
+with the extents root in an unclean journal, with wrong file contents. The fix for E8 covers only a root entry left without
+a key. A reader that looks at the recorded loss (E3) cannot see it, as nothing is recorded. Found by androidbcachefs on
+2026-12-22.
