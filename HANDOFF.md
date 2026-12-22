@@ -2,6 +2,75 @@
 
 Newest first; the three newest sessions are kept.
 
+## S5 (symlinks, partitions, a dangling dirent), 2026-12-22
+
+Branch `bti-s5`, from `main` aa73c5c. Commits: d73cd04 (`bc-fixture`'s new op), 51614bf (rows, `partition.py`,
+manifests, tests, docs) and this file. Plan: winbcachefs `docs/agents/plan-shared-corpus.md`, sections 6 and 9
+"S5". Android's kind `links` is taken from androidbcachefs b21afaa `scripts/make-test-image.sh` (read only).
+
+### What S5 delivered
+
+- **`symlinks`** (79 entries, 61 links): the smoke tree and two directories. `links/` is Android's kind `links`,
+  names and targets unchanged; `symlinks/` is the plan's own list (to a file and a directory, `a/b -> ../c`,
+  escaping, absolute, dangling, to itself, a two-link loop, a chain of 41, a 4095-byte target). Both lists have
+  names of their own, so both are carried.
+- **`damaged-dirent`**: `smoke-mixed` broken by the new op `dangling-dirent /mixed/ghost 999999`. `damaged.tsv`
+  lists the damaged path and every healthy direct entry of `mixed/`.
+- **`smoke-mixed`** (26 entries), a new image row the plan does not name: a damaged row needs a base row, and the
+  smoke tree has no `mixed/`. It is also the healthy control.
+- **`partition-gpt`, `partition-mbr`** (74 MiB): `lib/bti/partition.py`, no engine. An 8 MiB stub with an NTFS or
+  exFAT boot sector, then the image of `smoke`. `partitions.json` describes them.
+- **Profile `android-next`**: the four rows, `snapshots`, `v1.37-empty`, `multi-2dev`. Needs `--fixture-bin`.
+- `index.json`: keys `partitions` and `damaged` added on every row (schema still 1). `bti pack` takes both files.
+
+### Choices the plan left open (owner: object if you disagree)
+
+- The profiles `windi-*` and `snapshots` keep exactly the rows they had: winbcachefs adds the new ones when it
+  adopts them. `rows.DAMAGED` holds all damaged rows, `WINDI_DAMAGED` the three old ones.
+- A partition row is a type of its own (`partition`) with base `smoke`. It has its own copy of `smoke`'s
+  `manifest.tsv` and abfs manifest, because a reader of its partition 2 must find that tree. So `bti matrix` holds
+  it to that manifest, and a reader that cannot read a partition table fails the row there.
+- The build reads partition 2 back and fails the row unless it is the base's image, byte for byte.
+- Partition types are Linux data (GPT) and 0x83 (MBR): bcachefs has none of its own. All IDs are fixed.
+- `dangling-dirent` writes a regular file's dirent, takes inode numbers from 4097, and refuses an inode that exists
+  in any snapshot.
+
+### Verification (run 2026-12-22 on this box, on commit 51614bf; ORACLE 1.39.7)
+
+NATIVE is winbcachefs's prebuilt `/var/tmp/bcachefs-windows-target/debug/bcw` (it names bcachefs-tools 66f0d49 and
+"commit unknown").
+
+1. `python3 -I -m unittest discover tests`: 148 tests, OK. The partition tables are read by a parser written in
+   `tests/test_partition.py`, which shares nothing with the writer; it also refuses tables broken on purpose.
+2. `./bti check-manifests`: exit 0, 24 trees, 0 failed. No committed manifest changed; two are new.
+3. `fixture/build.sh --tools …/winbcachefs/bcachefs-tools --offline --test "$ORACLE"`: exit 0, 11 unit and 5 oracle
+   tests. Not built against androidbcachefs's tree this time.
+4. `./bti build --profile android-next`: exit 0, 9 rows done (7 and the bases `smoke`, `smoke-mixed`). No writer.
+5. `bcw list -R` against the manifests, and `bcw cat` of every file against its sha256: equal for `symlinks`,
+   `smoke-mixed`, and partition 2 cut out of both disk images (which `cmp` finds identical to `smoke.img`).
+6. `bcw` on `damaged-dirent`, no panic or hang, image unchanged: `list -R`, `list /mixed`, `export` and
+   `cat /mixed/ghost` exit 6 (`inode 1:999999: ENOENT_inode`), nothing exported; `cat` of `/mixed/file-0.txt` and
+   `/mixed/sub/below.txt` and `list /mixed/sub` exit 0. ORACLE's `fsck -n` finds `dirent_to_missing_inode` in
+   `/mixed` and nothing else.
+7. `sgdisk -v` on the GPT image: "No problems found". **sfdisk is not installed**, so no outside tool has checked
+   the MBR image; only the unit tests' parser has.
+8. `--profile smoke`: exit 0. `--profile windi-full` with ORACLE, WRITER and the new fixture: 30 done, exit 0.
+   actionlint and shellcheck: clean (no script or workflow changed).
+9. `links/` and the smoke tree of `symlinks` as abfs: byte-identical to Android's `tree-manifest.py` on the tree
+   of its script's embedded Python (`links`). A test pins the sha256.
+
+Not tested: any reader on a whole partitioned disk (`bcw` refuses one with exit 4, `invalid_sb_layout`), Android's
+reader on the new rows, Windows, 4096-byte sectors.
+
+### Notes for the next sessions
+
+- **winbcachefs**: moving the pin changes none of its profiles' rows. To adopt a row, name it with `--row`; its
+  `corpus.py` needs checks for `damaged-dirent` (base `smoke-mixed`, not `snapshots`; the messages above are
+  not those of `dangling-subvol`) and something that cuts partition 2 out, or reads a partition table.
+- `bcw export` skips symlinks, so only `list -R` shows the targets of `symlinks`.
+- **androidbcachefs**: kind `links` is the row `symlinks`, with the extra directory `symlinks/`.
+- Generating `symlinks` needs a host filesystem that takes a 4095-byte link target (not XFS).
+
 ## S4 (Android rows, abfs, diff, matrix), 2026-12-22
 
 Branch `bti-s4`, from `main` 0a67790. Commits: 2d03011 (code, manifests, tests, docs) and this file. Source:
@@ -196,100 +265,3 @@ images, the bundle, the pack, the writer clone and build, and `/var/tmp/bti-fixt
   trees. Pure upstream was not tried.
 - A path dependency's workspace: if `fixture/` is ever nested deeper, keep the `exclude`, or fs/ silently
   joins the wrong workspace ("workspace.dependencies was not defined").
-
-## S1 (bootstrap, no engine), 2026-12-21
-
-Branch `bti-s1`, from `main` b19ca8c (LICENSE only); the work is commit 30224f3. Source: winbcachefs
-bd3971c `scripts/corpus/`.
-Plan: winbcachefs `docs/agents/plan-shared-corpus.md`, section 9 "S1".
-
-### What S1 delivered
-
-- `bti` entry point (`python3 -I` safe, writes no bytecode) and `lib/bti/`:
-  - `trees.py`: winbcachefs's copy. **Every function body is unchanged.** The manifest half (`kind_of`,
-    `manifest`, `esc`, `unesc`, `write_manifest`, `read_manifest`) moved verbatim to `manifest.py`, and
-    `trees.py` imports it back (`trees.esc is manifest.esc`, tested). The SPDX line is `GPL-2.0-only` (the
-    plan's layout), and the docstring has a provenance line.
-  - `manifest.py`: schema v1 (frozen), plus `HEADER`, `text()` (LF bytes), `sha256_line()` and `diff()`.
-    It is stdlib only and imports nothing else of bti.
-  - `superblock.py`: unchanged except for the SPDX line and a provenance line.
-  - `hostile.py`: `variants()`/`mutate()` unchanged, plus `seed(row)` (= `20261206:ROW`, corpus.py's
-    hostile seed), `listing()` and `line()`.
-  - `rows.py`: the image half of `ROWS` (20) and `DEVICE_ROWS` (11, flagged `device=True`, gen only). It
-    also has `REFUSALS` (7) as data, `(base, superblock function, args)` instead of lambdas, `DAMAGED` (3)
-    as `(base, ops line)`, `SUBSET`, `BUNDLE_ROWS`, and 8 profiles: `windi-subset`, `windi-bundle`,
-    `windi-full`, `old-versions`, `compression`, `snapshots`, `refusals`, `device-trees`. Left out (reader
-    expectations stay in winbcachefs): `export`, `aliases`, and every exit code and message.
-  - `cli.py`: `list [--profile P] [--markdown]`, `gen ROW DIR`, `check-manifests`,
-    `mutate IMG [OUTDIR] [--seed S] [--count N] [--list]`, `manifest --format v1 FILE`. Exit codes: 0, 1
-    (check failed), 2 (usage, unknown row, refused path). Output paths inside the checkout or under
-    `/dev`, `/host-dev`, `/proc`, `/sys` are refused.
-- `manifests/`: all 16 `*.tsv` and 3 `*.sha256`, copied byte for byte (no `*.subvolumes`: those are bcw
-  goldens and stay in winbcachefs).
-- `tests/`: 78 tests in `test_trees`, `test_manifest`, `test_superblock`, `test_hostile`, `test_rows`
-  and `test_cli`. Carved from winbcachefs: `Model`, `OpsFile`, `SuperblockFile`, `Variants`, the manifest
-  round trip, and `gen` from `Main`. The rest is new (CLI, rows, diff, escaping and order, umask
-  independence, and `docs/rows.md` matching `bti list --markdown`).
-- `README.md`, `AGENTS.md`, `docs/format.md` (v1, `ops.txt`, `variants.tsv`), `docs/rows.md` (generated),
-  `.gitignore`, `.github/workflows/ci.yml`. CI has three jobs. *tests*: unit tests, a Python 3.9 syntax
-  floor, `bti check-manifests`, and a check that nothing was written into the checkout. *hygiene*: no
-  `*.img` and the like, no file over 5 MiB, SPDX in every Python file. *workflows*: actionlint 1.7.12,
-  pinned and SHA-256 checked. The action pins are winbcachefs's.
-
-### Verification (run 2026-12-21, Python 3.13.5, on this box)
-
-1. `python3 -I -m unittest discover tests`: **Ran 78 tests, OK** (about 1 s).
-2. `./bti check-manifests`: **exit 0**, "18 trees, 0 failed" (about 21 s, mostly I/O). It notes
-   `dev-encrypted.tsv` as "no row's tree" (see below).
-3. For every row of winbcachefs `corpus.SPECS` (31 rows: 20 `ROWS` and 11 `DEVICE_ROWS`), I ran
-   `corpus.py gen ROW A` and `bti gen ROW B`. `diff -r --no-dereference A B` was empty except GNU diff's
-   fixed line for FIFOs ("File … is a fifo while file … is a fifo", which it prints even for identical
-   FIFOs). I also compared a stat listing of `tree/`'s contents (type, mode, size, mtime to the
-   nanosecond, link target), which `diff -r` does not cover: equal for all. **31 rows, 0 failed.** I did
-   not compare the times of `DIR`, `DIR/tree` and the two files, because they are the run's own, in both
-   tools.
-4. On a copy of a real 64 MiB `v1.40-plain.img` (built earlier by winbcachefs, under
-   `/var/tmp/bcw/images/corpus`), `bti mutate --list` gave the same 32 variants as
-   `corpus.variants(img, random.Random(seed))`, for both the default seed `20261206:v1.40-plain` and
-   `"another seed"`. `bti mutate IMG OUTDIR` wrote 32 images, all byte-identical to `corpus.mutate`'s.
-   - Extra cross-checks, all passed: the 7 refusal changes on copies of the real `v1.40-plain`/`encrypted`
-     images give the same bytes as corpus.py's lambdas; the image half of all 20 + 11 rows, the row order,
-     `DAMAGED`'s ops lines, `SUBSET`, `BUNDLE_ROWS` and the `REFUSALS` names all equal corpus.py's.
-5. `/var/tmp/bcw/tools/actionlint .github/workflows/ci.yml` (1.7.12): **exit 0**. shellcheck is not
-   installed on this box, so actionlint's shellcheck pass over the `run:` scripts happens only in CI.
-
-The verification scripts lived in `/var/tmp/bti-s1-verify/` and were removed afterwards. winbcachefs was
-only read: `git status` is clean at bd3971c, and its `scripts/corpus/` has no new files (imports used
-`-I -B`). androidbcachefs was only read: it does show uncommitted edits (`make-test-image.sh`,
-`host-smoke.sh`, `image.rs`, from about 15:30 today), but they are not from this session.
-
-### Notes and questions
-
-- **`manifests/dev-encrypted.tsv`** is copied as instructed, but no row uses it. It holds the header only,
-  and `dev-encrypted`'s tree is `dev-bulk`, so winbcachefs's `manifest_matches` never reads it either. It
-  looks like a stray from winbcachefs c65f138. `check-manifests` prints a `note` and does not fail.
-  Owner: delete it here (and in winbcachefs in S3)?
-- **Python 3.9 floor**: CI checks syntax only (`ast.parse(feature_version=(3, 9))`), and I found no
-  post-3.9 API by grep. Neither sibling repo has a pinned `actions/setup-python`, and I did not invent a
-  pin. Adding a real 3.9 job needs that pin (owner's choice).
-- **Profiles**: `smoke`, `android` and `android-next` are not defined yet, because their rows come in S4
-  and S5. So `bti build`'s default profile `smoke` (plan section 4) has no rows until S4. S2 needs a
-  default that exists until then, or `--profile`/`--row` made required.
-- The profile `snapshots` and the row `snapshots` share a name, as the plan has them. Profiles and rows
-  are separate namespaces.
-- **`mutate`'s default seed** comes from the file name. For a multi-device row's first member
-  (`multi-2dev-0.img`), pass `--seed 20261206:multi-2dev` to get winbcachefs's hostile variants.
-- `bti diff` (CLI) is left for S4 with the `abfs` fields. `manifest.diff()` exists now.
-
-### For S2
-
-- `build.py` takes from winbcachefs corpus.py: `format_cmd`, `checked`/`run` (passphrase on stdin),
-  `lock`, `blank`, `holds_files`, `format_killed` (`KILL_AFTER`, `KILL_RETRIES`), `make_image`, `build`,
-  `images_of`, `IMAGE_SIZE`, `PASSPHRASE`, and the self-checks (`check_extents` and the `dirents_min`
-  count; `fsck -n` on fixture rows). Its tests: `FormatKilled` and `RunStdin` in test_corpus.py.
-  `rows.change_refusal()` and `rows.DAMAGED[name][1]` are ready for the refusal and damaged rows.
-- The fixture crate is **`bc-fixture`** (not `bti-fixture`, the owner's decision), in `fixture/`. The
-  docs already say `bc-fixture`. `.gitignore` already covers `target/` and `fixture/bcachefs-tools`.
-- S3 (winbcachefs's kit and `winvm/corpus.sh` copy `trees.py`): `trees.py` now needs `manifest.py` beside
-  it *as a package* (`from .manifest import …`). Note that winbcachefs has its own
-  `scripts/real/manifest.py`. Copying `lib/bti/` whole avoids any clash.
