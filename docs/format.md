@@ -84,8 +84,8 @@ l     bytes sha256 of the target   PATH   TARGET
   `d`, `f` and `l` (the FIFO of `v1.40-plain`). `bti manifest --format abfs` then writes nothing on stdout,
   names the entry and exits 1. `bti build` writes no `ROW.abfs.manifest` and records why (`abfs_skipped`).
 
-The `android` rows' projections are byte for byte what their consumer's own scripts make of the same trees
-(`tests/test_abfs.py` holds their sha256).
+The `android` rows' projections, and that of `symlinks` without its directory `symlinks/`, are byte for byte
+what their consumer's own scripts make of the same trees (`tests/test_abfs.py` holds their sha256).
 
 ## `bti diff [--fields LIST] A B`
 
@@ -124,7 +124,8 @@ differ), or the class. `!` marks a failed cell, `?` one to review, and `(...)` a
 | damaged or extra row, the same two | any other change of class is for review |
 
 A refusal, damaged or extra row has no truth, so only its class counts, and what the class *should* be is
-the consumer's to check. On an image row a new reader is not compared with the old one: on an older set
+the consumer's to check. A partition row is held to its manifest like an image row: its reader opens the
+bcachefs partition. On an image row a new reader is not compared with the old one: on an older set
 both must equal the truth, so they equal each other. A row the set itself failed to build, or whose
 manifest is not the one `index.json` describes, is `no truth` and fails. Exit codes: 0 no failure, 1 a
 failure, 2 usage. Images are not compared: their bytes are not reproducible.
@@ -192,28 +193,74 @@ lines without writing anything.
 OUT/index.json                       what was built, by what (below)
 OUT/ROW/ROW.img                      one image file; ROW-0.img ROW-1.img ... for a row of several devices
 OUT/ROW/manifest.tsv                 rows with a tree: its v1 manifest (equal to manifests/TREE.tsv, or to its sha256)
+                                     (a partition row: its base's, the tree in its bcachefs partition)
 OUT/ROW/ops.txt                      fixture rows: their ops; damaged rows: the one --damage line
 OUT/ROW/ROW.abfs.manifest            rows with a tree the abfs projection can carry
 OUT/ROW/passphrase                   locked rows, and refusal rows made from one: the row's passphrase and `\n`
 OUT/ROW/ROW-clear-key.img            clear_key rows: the image before set-passphrase; opens without a passphrase
+OUT/ROW/partitions.json              partition rows: the table, and what each partition holds (below)
+OUT/ROW/damaged.tsv                  damaged-dirent: what is damaged in its directory, and what is not (below)
 OUT/ROW/tree/                        only with --keep-tree
 ```
 
 Without `--profile` or `--row` it builds the profile `smoke`. The passphrase is `test-only passphrase`
 unless the row has its own (`lib/bti/rows.py`); it protects nothing. An image is 64 MiB unless the row has a
-size. The `android` rows have a fixed UUID and label, so their images must not be used together where a
-UUID has to be unique. A kept `tree/` has no `lost+found`.
+size. The `android` rows, `symlinks` and `smoke-mixed` have a fixed UUID and a label, so their images must
+not be used together where a UUID has to be unique. A kept `tree/` has no `lost+found`.
 
 These are winbcachefs's `corpus.py` paths (`WORK/ROW/ROW.img`, `WORK/ROW/manifest.tsv`), so its check half
 can take `OUT` as its `WORK`. A refusal or damaged row is `OUT/NAME/NAME.img`: a copy of its base row's
 image, changed (refusal: the superblock, every copy's checksum made again; damaged: `bc-fixture --damage
-IMG OUT/NAME/ops.txt`). It has no manifest of its own; its base row's is `OUT/BASE/manifest.tsv`.
+IMG OUT/NAME/ops.txt`). It has no manifest of its own; its base row's is `OUT/BASE/manifest.tsv`. A partition
+row is `OUT/NAME/NAME.img` too, made from its base row's image without any engine.
 
 A locked row is formatted with its key in the clear (`--encrypted --no_passphrase`) and then locked with
 `set-passphrase`, the passphrase given on stdin. Every engine run gets stdin as a pipe: the passphrase
 line where the row is locked, else empty, so a tool that would ask never waits. The unclean row's format is
 killed after 0.4 s, and built again with twice the delay (up to 5 times) while the kill lands before the
 first file. It is refused, not retried, if the format finished first.
+
+### `partitions.json`
+
+A partition row's image is a disk of 512-byte sectors with two partitions, each starting on a whole MiB.
+Partition 1 (8 MiB) is a **stub**: one boot sector with the signature of NTFS (`partition-gpt`) or exFAT
+(`partition-mbr`) and zeros. That is enough to detect it; there is no filesystem to read. Partition 2 is the
+base row's image, byte for byte. A last free MiB holds the backup GPT, or nothing (MBR). The GPT has 128
+entries and a protective MBR; the MBR has two primary partitions, no extended one. Every ID is fixed, so these
+images must not be used together where a disk or partition ID has to be unique. JSON, keys sorted, schema 1:
+
+```
+{"schema": 1, "image": "ROW.img", "bytes": N, "sector_size": 512,
+ "table": "gpt" | "mbr",
+ "disk_id": GUID | "0x" and 8 hex digits,           the GPT's disk GUID, the MBR's disk signature
+ "partitions": [{"index": 1 or 2, "type": GUID | "0x07" | "0x83", "id": GUID | null, "name": TEXT | null,
+                 "first_sector", "sectors",         as the table has them (GPT: sectors, not the last LBA)
+                 "offset", "bytes",                 the same in bytes
+                 "sha256",                          of all the partition's bytes
+                 "filesystem": "ntfs" | "exfat" | "bcachefs",
+                 "stub": bool,                      true: a signature only
+                 "row": BASE | null}]}              the row whose image it is, and so whose manifest
+```
+
+The types are Microsoft basic data (`ebd0a0a2-...`) and Linux filesystem data (`0fc63daf-...`), `0x07` and
+`0x83`: bcachefs has no partition type of its own, so a reader has to look for its superblock.
+
+### `damaged.tsv`
+
+The one directory that `damaged-dirent` damages. A header line, then `PATH\tSTATE` lines, PATH escaped and
+sorted as in a v1 manifest and relative to the root:
+
+```
+# path\tstate (bytes as \xHH)
+mixed/file-0.txt\thealthy
+mixed/ghost\tdamaged
+...
+```
+
+`damaged` is the path the op broke, which is not in the base row's manifest; `healthy` is every other direct
+entry of that directory. What lies deeper, and the rest of the image, is as `OUT/BASE/manifest.tsv` has it.
+Whether a reader must show the healthy entries or may refuse the directory is its consumer's to say. Where the
+damaged entry comes in the directory's on-disk order differs between builds (names are hashed with a random seed).
 
 ### `index.json`
 
@@ -227,17 +274,19 @@ JSON, keys sorted, indented by one space, ending in a newline. Schema 1:
  "rows": {ROW: {
    "status": "built" | "reused" | "failed" | "blocked",   "why": the reason, when failed or blocked
    "profile": P | null,          the first profile that asked for it (null: --row, or a base built for another row)
-   "requested": bool,            false: built only as the base of a refusal or damaged row
-   "kind", "tree", "devices", "flags", "format_args",     from the row (null for refusal and damaged rows);
+   "requested": bool,            false: built only as the base of another row
+   "kind", "tree", "devices", "flags", "format_args",     from the row; "refusal", "damaged" or "partition", and
+                                 null tree and format_args, for a row made from another (partition: its base's tree);
                                  format_args: format's arguments, "{tree}" for the tree, image file names
-   "base": BASE | null, "change": TEXT     refusal and damaged rows: the base row and the change made
+   "base": BASE | null, "change": TEXT     rows made from another: the base row and what was done to its image
    "needs": ["bcachefs", "writer", "fixture"],            the engines the row takes
    "images": [{"name", "sha256", "bytes"}],
    "manifest": "ROW/manifest.tsv" | null, "manifest_sha256": HEX | null,
    "abfs_manifest": "ROW/ROW.abfs.manifest" | null, "abfs_skipped": why the projection cannot carry the row | null,
    "ops": "ROW/ops.txt" | null, "passphrase": "ROW/passphrase" | null,
+   "partitions": "ROW/partitions.json" | null, "damaged": "ROW/damaged.tsv" | null,
    "clear_key": {"name", "sha256", "bytes"} | null,       clear_key rows: ROW-clear-key.img, not one of "images"
-   "self_checks": {CHECK: RESULT} | null}}}               null: --no-self-check, or a refusal or damaged row
+   "self_checks": {CHECK: RESULT} | null}}}               null: --no-self-check, or a row made from another
 ```
 
 The self-checks, run with `--bcachefs-bin` on each image row: `list -b BTREE: PATTERN` (true when the
@@ -245,9 +294,9 @@ row's pattern is in `bcachefs list -b BTREE`, for the `extents` and `btree_keys`
 `dirent btree nodes` (`{"min", "got"}`: the `type btree_ptr` lines of `list -b dirents -m nodes`),
 `unclean: clean bit 0, files written`, `fsck -n` (fixture rows; true when it exits 0), and
 `clear key: files listed without a passphrase` (clear_key rows). A false one
-fails the row. A consumer uses `images[].sha256` to see that its reads left an image unchanged and that
-a copy arrived whole. **Image bytes are not reproducible** across builds (format writes times and a
-random UUID): only the manifests are.
+fails the row. A partition row is read back while it is built: partition 2 must be the base's image. A consumer
+uses `images[].sha256` to see that its reads left an image unchanged and that a copy arrived whole. **Image
+bytes are not reproducible** across builds (format writes times and a random UUID): only the manifests are.
 
 ## `bti pack --from DIR --out OUT`
 
@@ -262,8 +311,11 @@ OUT/ROW.tsv               the row's manifest
 OUT/ROW.abfs.manifest     where the row has one
 OUT/ROW.passphrase        where the row has one
 OUT/ROW.ops.txt           where the row has one
+OUT/ROW.partitions.json   where the row has one
+OUT/ROW.damaged.tsv       where the row has one
 OUT/index.json            DIR's index with only these rows; each image, and "clear_key", has "file" (its
-                          .img.gz), and "manifest", "abfs_manifest", "passphrase" and "ops" name the files here
+                          .img.gz), and "manifest", "abfs_manifest", "passphrase", "ops", "partitions" and
+                          "damaged" name the files here
 ```
 
 Each image's sha256 is checked against `DIR/index.json` before it is packed. Exit codes: 0 done, 1 a row

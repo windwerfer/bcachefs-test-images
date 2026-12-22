@@ -8,12 +8,12 @@ import unittest
 from unittest import mock
 
 from support import sb_bytes
-from bti import rows, superblock, trees
+from bti import manifest, rows, superblock, trees
 
 
 class Rows(unittest.TestCase):
     def test_the_counts_of_winbcachefs(self):
-        self.assertEqual((len(rows.WINDI_ROWS), len(rows.DEVICE_ROWS), len(rows.REFUSALS), len(rows.DAMAGED)),
+        self.assertEqual((len(rows.WINDI_ROWS), len(rows.DEVICE_ROWS), len(rows.REFUSALS), len(rows.WINDI_DAMAGED)),
                          (20, 11, 7, 3))
         self.assertEqual(len(rows.profile_rows("windi-full")), 20 + 7 + 3)
 
@@ -112,10 +112,36 @@ class Refusals(unittest.TestCase):
 
 class Damaged(unittest.TestCase):
     def test_the_op_is_named_for_the_row_and_the_base_has_subvolumes(self):
-        for name, (base, ops) in rows.DAMAGED.items():
+        for name, (base, ops) in rows.WINDI_DAMAGED.items():
             self.assertEqual(ops.split()[0], name)
             self.assertNotIn("\n", ops)
             self.assertTrue(rows.ROWS[base]["fixture"], name)
+
+    def test_damaged_dirent_is_beside_healthy_entries(self):
+        base, ops = rows.DAMAGED["damaged-dirent"]
+        self.assertEqual((base, ops), ("smoke-mixed", "dangling-dirent /mixed/ghost 999999"))
+        m = manifest.read_manifest(os.path.join(rows.MANIFESTS, "smoke-mixed.tsv"))
+        self.assertNotIn(b"mixed/ghost", m)
+        lines = rows.damaged_text("damaged-dirent", m).splitlines()
+        self.assertEqual(lines, ["# path\tstate (bytes as \\xHH)"] + [
+            "mixed/file-%d.txt\thealthy" % i for i in range(8)] + [
+            "mixed/ghost\tdamaged", "mixed/large-300k.bin\thealthy", "mixed/link\thealthy", "mixed/sub\thealthy"])
+
+    def test_the_damaged_path_and_its_neighbours_are_escaped(self):
+        m = {p: {} for p in (b"a b", b"a b/c\xff", b"a b/d", b"a b/d/below", b"other")}
+        with mock.patch.dict(rows.DAMAGED, x=("smoke", "dangling-dirent /a\\x20b/c\\x20 999999")):
+            self.assertEqual(rows.damaged_text("x", m).splitlines()[1:],
+                             ["a\\x20b/c\\x20\tdamaged", "a\\x20b/c\\xff\thealthy", "a\\x20b/d\thealthy"])
+
+
+class Partitions(unittest.TestCase):
+    def test_each_table_on_a_one_file_unlocked_base(self):
+        self.assertEqual({n: t for n, (_, t) in rows.PARTITIONS.items()},
+                         {"partition-gpt": "gpt", "partition-mbr": "mbr"})
+        for name in rows.PARTITIONS:
+            spec = rows.ROWS[rows.base_of(name)]
+            self.assertEqual((spec["devices"], spec["locked"]), (1, False))
+            self.assertEqual(rows.needs(name), ["bcachefs"])
 
 
 class Profiles(unittest.TestCase):
@@ -130,6 +156,15 @@ class Profiles(unittest.TestCase):
         self.assertEqual(rows.profile_rows(rows.DEFAULT_PROFILE), ["smoke"])
         self.assertEqual(rows.profile_rows("android"), list(rows.ANDROID_ROWS))
         self.assertFalse(set(rows.ANDROID_ROWS) & set(rows.profile_rows("windi-full")))
+
+    def test_android_next(self):
+        self.assertEqual(set(rows.profile_rows("android-next")), {
+            "partition-gpt", "partition-mbr", "damaged-dirent", "symlinks", "snapshots", "v1.37-empty", "multi-2dev"})
+
+    def test_a_new_row_is_in_no_winbcachefs_profile(self):
+        new = set(rows.NEXT_ROWS) | set(rows.NEXT_DAMAGED) | set(rows.PARTITIONS)
+        for p in ("windi-subset", "windi-bundle", "windi-full", "snapshots", "refusals"):
+            self.assertFalse(new & set(rows.profile_rows(p)), p)
 
     def test_the_subset_needs_no_writer(self):
         self.assertFalse([r for r in rows.SUBSET if rows.ROWS[r]["writer"]])

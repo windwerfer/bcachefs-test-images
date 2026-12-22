@@ -375,6 +375,72 @@ class Build(unittest.TestCase):
         with open(os.path.join(self.out, "smoke", "smoke.abfs.manifest"), "rb") as f:
             self.assertIn(b"\nd\t-\t-\tlost+found\t-\n", f.read())
 
+    def test_partition_rows(self):
+        code, out, _ = self.build("--row", "partition-gpt", "--row", "partition-mbr", engines=("bcachefs",))
+        self.assertEqual(code, 0, out)
+        index = self.index()
+        smoke = index["rows"]["smoke"]
+        self.assertFalse(smoke["requested"])
+        self.assertIsNone(smoke["partitions"])
+        for row in ("partition-gpt", "partition-mbr"):
+            e = index["rows"][row]
+            self.assertEqual((e["status"], e["kind"], e["base"], e["tree"]), ("built", "partition", "smoke", "smoke"))
+            self.assertEqual(e["change"], "partition 2 of a disk with a table of type " + row[-3:])
+            self.assertEqual((e["manifest"], e["manifest_sha256"], e["abfs_manifest"]),
+                             (row + "/manifest.tsv", smoke["manifest_sha256"], row + "/%s.abfs.manifest" % row))
+            self.assertEqual(sorted(os.listdir(os.path.join(self.out, row))),
+                             ["manifest.tsv", row + ".abfs.manifest", row + ".img", "partitions.json"])
+            with open(os.path.join(self.out, e["partitions"])) as f:
+                what = json.load(f)
+            self.assertEqual((what["image"], what["bytes"]), (row + ".img", e["images"][0]["bytes"]))
+            fs = what["partitions"][1]
+            self.assertEqual((fs["row"], fs["sha256"], fs["bytes"]), ("smoke", smoke["images"][0]["sha256"], SIZE))
+            with open(os.path.join(self.out, row, row + ".img"), "rb") as f:
+                f.seek(fs["offset"])
+                self.assertEqual(build.hashlib.sha256(f.read(fs["bytes"])).hexdigest(), fs["sha256"])
+        # reused only with its description and its base
+        self.assertEqual(self.build("--row", "partition-gpt", "--reuse")[0], 0)
+        self.assertEqual(self.index()["rows"]["partition-gpt"]["status"], "reused")
+        os.remove(os.path.join(self.out, "partition-gpt", "partitions.json"))
+        self.assertEqual(self.build("--row", "partition-gpt", "--reuse")[0], 0)
+        self.assertEqual({r: e["status"] for r, e in self.index()["rows"].items()},
+                         {"smoke": "reused", "partition-gpt": "built"})
+        path = os.path.join(self.tmp, "p")
+        self.assertEqual(run("pack", "--out", path, "--from", self.out, "--row", "partition-gpt")[0], 0)
+        self.assertEqual(sorted(os.listdir(path)), ["index.json"] + ["partition-gpt" + s for s in (
+            ".abfs.manifest", ".img.gz", ".partitions.json", ".tsv")])
+        self.assertEqual(build.read_index(path)["rows"]["partition-gpt"]["partitions"], "partition-gpt.partitions.json")
+
+    def test_a_partition_that_is_not_its_base_s_image_fails(self):
+        make = build.partition.make
+
+        def wrong(*args):
+            what = make(*args)
+            what["partitions"][1]["sha256"] = "0" * 64
+            return what
+        with mock.patch.object(build.partition, "make", wrong):
+            code, out, _ = self.build("--row", "partition-mbr")
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"(?m)^partition-mbr +FAIL: Failed: partition 2 of .* is not the image of smoke")
+
+    def test_damaged_dirent_is_described(self):
+        code, out, _ = self.build("--row", "damaged-dirent", "--row", "drop-subvol")
+        self.assertEqual(code, 0, out)
+        index = self.index()["rows"]
+        e = index["damaged-dirent"]
+        self.assertEqual((e["base"], e["kind"], e["manifest"], e["damaged"]),
+                         ("smoke-mixed", "damaged", None, "damaged-dirent/damaged.tsv"))
+        self.assertIsNone(index["drop-subvol"]["damaged"])
+        with open(os.path.join(self.out, "damaged-dirent", "ops.txt")) as f:
+            self.assertEqual(f.read(), "dangling-dirent /mixed/ghost 999999\n")
+        with open(os.path.join(self.out, e["damaged"])) as f:
+            text = f.read()
+        self.assertIn("\nmixed/ghost\tdamaged\nmixed/large-300k.bin\thealthy\n", text)
+        path = os.path.join(self.tmp, "p")
+        self.assertEqual(run("pack", "--out", path, "--from", self.out, "--row", "damaged-dirent")[0], 0)
+        with open(os.path.join(path, "damaged-dirent.damaged.tsv")) as f:
+            self.assertEqual(f.read(), text)
+
     def test_what_build_refuses(self):
         for argv, want in ((["--row", "names"], None),
                            (["--row", "dev-plain"], "device rows are trees only"),
@@ -398,7 +464,7 @@ class Select(unittest.TestCase):
     def test_windi_full_is_20_7_3_and_bases_come_first(self):
         order, profile_of, asked = build.select(["windi-full"], [])
         self.assertEqual(len(order), 30)
-        self.assertEqual(order, list(rows.WINDI_ROWS) + list(rows.REFUSALS) + list(rows.DAMAGED))
+        self.assertEqual(order, list(rows.WINDI_ROWS) + list(rows.REFUSALS) + list(rows.WINDI_DAMAGED))
         self.assertEqual(set(profile_of.values()), {"windi-full"})
         self.assertEqual(asked, set(order))
 

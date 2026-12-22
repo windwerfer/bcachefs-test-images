@@ -5,13 +5,14 @@ The image half of winbcachefs's corpus.py (bd3971c): format_cmd, checked/run, lo
 holds_files, format_killed, make_image, build, images_of, and the image self-checks (check_extents,
 the dirents_min count, `fsck -n` on fixture rows). The engines are the caller's: @bcachefs formats and
 runs every self-check, @writer formats the writer rows (lz4, gzip), @fixture applies the ops of the
-fixture rows and the damage of the damaged rows. A row whose engine was not given is BLOCKED, never
-skipped or passed.
+fixture rows and the damage of the damaged rows. partition.py makes the partition rows, with no engine.
+A row whose engine was not given is BLOCKED, never skipped or passed.
 
 Output, for each row: OUT/ROW/ROW.img (ROW-0.img ROW-1.img ... for several devices), OUT/ROW/manifest.tsv
 (rows with a tree), OUT/ROW/ROW.abfs.manifest (those the projection can carry), OUT/ROW/ops.txt (fixture and
 damaged rows), OUT/ROW/passphrase (locked rows and their refusal copies), OUT/ROW/ROW-clear-key.img
-(clear_key rows: the image before set-passphrase), OUT/ROW/tree/ (with keep_tree). Then OUT/index.json.
+(clear_key rows: the image before set-passphrase), OUT/ROW/partitions.json (partition rows),
+OUT/ROW/damaged.tsv (rows.NEXT_DAMAGED), OUT/ROW/tree/ (with keep_tree). Then OUT/index.json.
 """
 
 import hashlib
@@ -23,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from . import manifest, rows, superblock
+from . import manifest, partition, rows, superblock
 
 PASSPHRASE = rows.PASSPHRASE
 IMAGE_SIZE = 64 << 20
@@ -31,6 +32,8 @@ KILL_AFTER = 0.4  # seconds into an unclean image's format, about a third of its
 KILL_RETRIES = 5  # rebuilds, each with twice the delay, while the kill lands before the first file
 TIMEOUT = 600  # seconds for a self-check's run of the engine
 INDEX = "index.json"
+PARTITIONS = "partitions.json"  # a partition row's description of its disk image
+DAMAGED = "damaged.tsv"  # what is damaged and what is healthy in the damaged directory
 SCHEMA = 1
 
 # A row that fails stops, but not the run
@@ -79,7 +82,7 @@ def file_sha(path):
 # the image makers (corpus.py's)
 
 def images_of(row, d):
-    """The image files of @row in its directory @d: one per device; a refusal or damaged row has one."""
+    """The image files of @row in its directory @d: one per device; a row made from another has one."""
     n = rows.ROWS[row]["devices"] if row in rows.ROWS else 1
     if n == 1:
         return [os.path.join(d, row + ".img")]
@@ -180,6 +183,27 @@ def make_damaged(name, d, base_img, fixture):
     return [img]
 
 
+def make_partition(name, d, base_img):
+    """A disk image whose second partition is the base row's image, and d/partitions.json. The partition is
+    read back: it must be that image."""
+    base, table = rows.PARTITIONS[name]
+    img, described = images_of(name, d)[0], os.path.join(d, PARTITIONS)
+    if os.path.exists(described):  # an earlier build's: --reuse takes an image only with its description
+        os.remove(described)
+    what = partition.make(img, table, base_img, base)
+    if what["partitions"][1]["sha256"] != file_sha(base_img):
+        raise Failed("partition 2 of %s is not the image of %s" % (img, base))
+    with open(described, "w", newline="\n") as f:
+        f.write(partition.text(what))
+    return [img]
+
+
+def write_damaged(name, d, base_manifest):
+    """d/damaged.tsv of damaged row @name (rows.NEXT_DAMAGED)."""
+    with open(os.path.join(d, DAMAGED), "w", newline="\n") as f:
+        f.write(rows.damaged_text(name, manifest.read_manifest(base_manifest)))
+
+
 # the self-checks: the image really is what its row says
 
 def self_checks(row, imgs, bcachefs, clear_key=None):
@@ -222,10 +246,10 @@ def self_checks(row, imgs, bcachefs, clear_key=None):
 # selection
 
 def select(profiles, names):
-    """The rows to build for @profiles and @names: image rows first (with the bases the refusal and
-    damaged rows need), then refusal and damaged rows, each in `bti list` order; and row -> the first
-    profile that asked for it (None: --row, or a base built for another row). Raises KeyError or
-    ValueError for an unknown profile or row, or a device row."""
+    """The rows to build for @profiles and @names: image rows first (with the bases the other rows are made
+    from), then refusal, damaged and partition rows, each in `bti list` order; and row -> the first profile
+    that asked for it (None: --row, or a base built for another row). Raises KeyError or ValueError for an
+    unknown profile or row, or a device row."""
     asked = {}
     for p in profiles:
         if p not in rows.PROFILES:
@@ -287,10 +311,12 @@ def row_entry(row, profile, requested):
     base = rows.base_of(row)
     e = {"profile": profile, "requested": requested, "base": base, "needs": rows.needs(row),
          "images": [], "manifest": None, "manifest_sha256": None, "self_checks": None, "passphrase": None,
-         "ops": None, "clear_key": None, "abfs_manifest": None, "abfs_skipped": None}
+         "ops": None, "clear_key": None, "abfs_manifest": None, "abfs_skipped": None, "partitions": None,
+         "damaged": None}
     if base:
-        e.update(kind="refusal" if row in rows.REFUSALS else "damaged", tree=None, format_args=None, devices=1,
-                 flags=[], change=rows.refusal_change_text(row) if row in rows.REFUSALS else rows.DAMAGED[row][1])
+        kind, change = rows.change_of(row)
+        e.update(kind=kind, tree=rows.tree_of(base) if row in rows.PARTITIONS else None, format_args=None,
+                 devices=1, flags=[], change=change)
         return e
     spec = rows.ROWS[row]
     names = [os.path.basename(i) for i in images_of(row, "")]
@@ -371,25 +397,34 @@ def build(out, profiles=(), names=(), bcachefs=None, writer=None, fixture=None, 
             os.makedirs(d, exist_ok=True)
             imgs = images_of(row, d)
             clear = clear_key_of(row, d)
-            # a changed copy is reused only with its base reused
-            there = all(map(os.path.exists, imgs + ([clear] if clear else [])))
+            # a row made from another is reused only with that one reused
+            also = [clear] if clear else [os.path.join(d, PARTITIONS)] if row in rows.PARTITIONS else []
+            there = all(map(os.path.exists, imgs + also))
             take = reuse and there and not (base and base in fresh)
             if base:
                 base_img = images_of(base, os.path.join(out, base))[0]
                 if not take and row in rows.REFUSALS:
                     make_refusal(row, d, base_img)
+                elif not take and row in rows.PARTITIONS:
+                    make_partition(row, d, base_img)
                 elif not take:
                     make_damaged(row, d, base_img, engines["fixture"])
+                if row in rows.NEXT_DAMAGED:
+                    write_damaged(row, d, os.path.join(out, base, "manifest.tsv"))
+                if row in rows.PARTITIONS:  # what a reader of its bcachefs partition finds: the base's tree
+                    shutil.copyfile(os.path.join(out, base, "manifest.tsv"), os.path.join(d, "manifest.tsv"))
             else:
                 if take:
                     rows.generate(row, d)
                 else:
                     make_row(row, d, engines)
+            if not base or row in rows.PARTITIONS:
                 m = os.path.join(d, "manifest.tsv")
                 entry["manifest"] = os.path.relpath(m, out)
                 entry["manifest_sha256"] = file_sha(m)
                 abfs, entry["abfs_skipped"] = write_abfs(row, d)
                 entry["abfs_manifest"] = os.path.relpath(abfs, out) if abfs else None
+            if not base:
                 if self_check:
                     entry["self_checks"], bad = self_checks(row, imgs, engines["bcachefs"], clear)
                     if bad:
@@ -404,7 +439,8 @@ def build(out, profiles=(), names=(), bcachefs=None, writer=None, fixture=None, 
             entry["images"] = image_entries(imgs)
             if clear:
                 entry["clear_key"] = image_entries([clear])[0]
-            for key, name in (("passphrase", "passphrase"), ("ops", "ops.txt")):
+            for key, name in (("passphrase", "passphrase"), ("ops", "ops.txt"), ("partitions", PARTITIONS),
+                              ("damaged", DAMAGED)):
                 if os.path.exists(os.path.join(d, name)):
                     entry[key] = os.path.join(row, name)
             entry["status"] = "reused" if take else "built"

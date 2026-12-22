@@ -2,8 +2,10 @@
 """trees.py: the generated trees, the fixture ops and their Model (from winbcachefs bd3971c
 scripts/corpus/test_corpus.py and test_tools.py)."""
 
+import errno
 import hashlib
 import os
+import sys
 import tempfile
 import unittest
 
@@ -133,6 +135,33 @@ class Gen(unittest.TestCase):
     def test_the_manifest_half_is_manifest_py_s(self):
         for name in ("esc", "unesc", "kind_of", "manifest", "read_manifest", "write_manifest"):
             self.assertIs(getattr(trees, name), getattr(manifest, name))
+
+
+class Symlinks(unittest.TestCase):
+    def test_every_kind_of_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree, m = trees.gen("symlinks", "symlinks", d)
+            at = os.path.join(tree, "symlinks")
+            self.assertEqual({p[9:]: e["target"] for p, e in m.items()
+                              if p.startswith(b"symlinks/") and e["kind"] == "l" and b"chain" not in p
+                              and e["size"] < 4095}, {
+                b"to-file": b"c/file.txt", b"to-dir": b"c", b"a/b": b"../c", b"escape": b"../../../etc/passwd",
+                b"absolute": b"/etc/passwd", b"dangling": b"nowhere/at/all", b"self": b"self",
+                b"loop-a": b"loop-b", b"loop-b": b"loop-a"})
+            long = m[b"symlinks/long-target"]
+            self.assertEqual((long["size"], len(long["target"])), (4095, 4095))
+            self.assertLessEqual(max(map(len, long["target"].split(b"/"))), 255)
+            # the chain, followed by hand: 41 links, then the file
+            p, n = b"symlinks/chain/00", 0
+            while m[p]["kind"] == "l":
+                p, n = os.path.normpath(os.path.join(os.path.dirname(p), m[p]["target"])), n + 1
+            self.assertEqual((p, n), (b"symlinks/c/file.txt", 41))
+            if sys.platform == "linux":  # which follows 40
+                self.assertTrue(os.path.isfile(os.path.join(at, "chain", "01")))
+                for name in ("chain/00", "self", "loop-a"):
+                    with self.assertRaises(OSError) as e:
+                        os.stat(os.path.join(at, name))
+                    self.assertEqual(e.exception.errno, errno.ELOOP, name)
 
 
 if __name__ == "__main__":

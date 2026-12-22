@@ -120,6 +120,20 @@ class Matrix(unittest.TestCase):
             self.assertEqual(self.cells(out, "smoke"), ["\u2260 2 !"])
             self.assertIn("FAIL: A: smoke: linux: 2 paths differ from the truth\n    only in reader: new\n", out)
 
+    def test_a_partition_row_is_held_to_its_manifest(self):
+        t = self.truth("A")
+        self.reader("linux")
+        index = build.read_index(t)
+        index["rows"]["partition-gpt"] = dict(index["rows"]["smoke"], kind="partition", base="smoke")
+        build.write_index(t, index)
+        self.result("linux", "partition-gpt", "ok", TREE)
+        code, out, _ = self.run_matrix([t], "linux")
+        self.assertEqual((code, self.cells(out, "partition-gpt")), (0, ["="]), out)
+        self.assertRegex(out, r"(?m)^partition-gpt +partition ")
+        self.result("linux", "partition-gpt", "refused", code=4)
+        code, out, _ = self.run_matrix([t], "linux")
+        self.assertEqual((code, self.cells(out, "partition-gpt")), (1, ["refused !"]), out)
+
     def test_an_unknown_mtime_is_right(self):
         tree = {p: dict(e, mtime="-") for p, e in TREE.items()}
         self.assertEqual(self.one(lambda: self.result("linux", "smoke", "ok", tree))[0], 0)

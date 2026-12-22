@@ -3,8 +3,8 @@
 
 From a `bti build` output FROM, into a new or empty directory OUT, flat (as winbcachefs's
 `corpus.py bundle` lays its bundle out): OUT/IMG.img.gz for every image of the rows packed, OUT/ROW.tsv
-(the row's manifest), OUT/ROW.abfs.manifest, OUT/ROW.passphrase and
-OUT/ROW.ops.txt where the row has them, and OUT/index.json:
+(the row's manifest), OUT/ROW.abfs.manifest, OUT/ROW.passphrase,
+OUT/ROW.ops.txt, OUT/ROW.partitions.json and OUT/ROW.damaged.tsv where the row has them, and OUT/index.json:
 FROM's index with only the rows packed, each image naming its "file". Every image is checked against
 FROM's index before it is packed. The gzip bytes are reproducible (no name, mtime 0).
 """
@@ -63,7 +63,8 @@ def pack(out, src, names=()):
         if e["manifest"]:
             shutil.copyfile(os.path.join(src, e["manifest"]), os.path.join(out, n + ".tsv"))
             e["manifest"] = n + ".tsv"
-        for key, suffix in (("abfs_manifest", ".abfs.manifest"), ("passphrase", ".passphrase"), ("ops", ".ops.txt")):
+        for key, suffix in (("abfs_manifest", ".abfs.manifest"), ("passphrase", ".passphrase"), ("ops", ".ops.txt"),
+                            ("partitions", ".partitions.json"), ("damaged", ".damaged.tsv")):
             if e.get(key):
                 shutil.copyfile(os.path.join(src, e[key]), os.path.join(out, n + suffix))
                 e[key] = n + suffix

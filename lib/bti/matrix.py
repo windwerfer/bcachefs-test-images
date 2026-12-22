@@ -131,7 +131,7 @@ def read_cell(row, d, truth):
 
 
 def truth_of(entry, d):
-    """The load()ed manifest of a healthy row's index @entry in set @d. Raises OSError or ValueError."""
+    """The load()ed manifest of an image or partition row's index @entry in set @d. Raises OSError or ValueError."""
     if entry["status"] not in ("built", "reused"):
         raise ValueError("%s, so there is no truth: %s" % (entry["status"], entry.get("why")))
     path = os.path.join(d, entry["manifest"])
@@ -171,11 +171,11 @@ def matrix(truths, given, out):
         kinds = {row: e["kind"] if e["base"] else "image" for row, e in index["rows"].items()}
         kinds.update((row, "extra") for row in extra_rows(dirs.values(), kinds))
         lines = []
-        for kind in ("image", "refusal", "damaged", "extra"):
+        for kind in ("image", "partition", "refusal", "damaged", "extra"):
             for row in [r for r in kinds if kinds[r] == kind]:
                 truth, where = None, "%s: %s" % (name, row)
                 try:
-                    if kind == "image":
+                    if kind in ("image", "partition"):
                         truth = truth_of(index["rows"][row], d)
                     elif kind != "extra" and index["rows"][row]["status"] not in ("built", "reused"):
                         raise ValueError("%s: %s" % (index["rows"][row]["status"], index["rows"][row].get("why")))

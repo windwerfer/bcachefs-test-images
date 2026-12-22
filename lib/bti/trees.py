@@ -188,11 +188,47 @@ def gen_usb_stick(root, rng):
     put(root, b"large-128m.bin", shake(b"large-128m", (128 << 20) + 4097), 0o644, rng)
 
 
+# links/: the consumer's own names and targets (its image script's kind `links`), in its order.
+LINKS = ((b"dir", b"../nested"), (b"chain", b"dir/level1"), (b"chain2", b"chain"), (b"up", b".."),
+         (b"broken", b"missing/"), (b"escape", b"../.."), (b"absolute", b"/etc"), (b"loop-a", b"loop-b/"),
+         (b"loop-b", b"loop-a/"))
+CHAIN = 41  # links in symlinks/chain: one more than Linux follows (MAXSYMLINKS, 40)
+TARGET_MAX = 4095  # the longest target symlink(2) takes: PATH_MAX less its NUL
+
+
+def gen_symlinks(root, rng):
+    """gen_smoke, links/ (LINKS) and symlinks/: links to a file and a directory, out of the root, to
+    nothing, to themselves, a chain too long to follow, a target as long as Linux allows."""
+    gen_smoke(root, rng)
+    for name, target in LINKS:
+        link(root, b"links/" + name, target, rng)
+    put(root, b"symlinks/c/file.txt", b"the end of the chain\n", 0o644, rng)
+    for name, target in (
+            (b"to-file", b"c/file.txt"), (b"to-dir", b"c"), (b"a/b", b"../c"),
+            (b"escape", b"../../../etc/passwd"), (b"absolute", b"/etc/passwd"), (b"dangling", b"nowhere/at/all"),
+            (b"self", b"self"), (b"loop-a", b"loop-b"), (b"loop-b", b"loop-a"),
+            (b"long-target", (b"d" * 254 + b"/") * 16 + b"f" * (TARGET_MAX - 16 * 255))):
+        link(root, b"symlinks/" + name, target, rng)
+    for i in range(CHAIN):  # 00 -> 01 -> ... -> 40 -> the file
+        target = b"%02d" % (i + 1) if i + 1 < CHAIN else b"../c/file.txt"
+        link(root, b"symlinks/chain/%02d" % i, target, rng)
+
+
+def gen_smoke_mixed(root, rng):
+    """gen_smoke and mixed/, healthy entries of each kind: damaged-dirent adds a dirent to nothing there."""
+    gen_smoke(root, rng)
+    for i in range(8):
+        put(root, b"mixed/file-%d.txt" % i, b"healthy file %d\n" % i, 0o644, rng)
+    put(root, b"mixed/large-300k.bin", shake(b"mixed-300k", 300_000), 0o644, rng)
+    put(root, b"mixed/sub/below.txt", b"below the damaged directory\n", 0o644, rng)
+    link(root, b"mixed/link", b"file-0.txt", rng)
+
+
 GENERATORS = {"plain": gen_plain, "bulk": gen_bulk, "compressible": gen_compressible, "names": gen_names,
               "empty": gen_empty, "many": gen_many, "casefold": gen_casefold, "bigdir": gen_bigdir,
               "snapshots": gen_snapshots, "snapshots-deep": gen_snapshots_deep,
               "smoke": gen_smoke, "smoke-compressible": gen_smoke_compressible, "smoke-many": gen_smoke_many,
-              "usb-stick": gen_usb_stick}
+              "usb-stick": gen_usb_stick, "symlinks": gen_symlinks, "smoke-mixed": gen_smoke_mixed}
 
 
 # The ops crates/bcw-fixture applies to a formatted image (its ops file: one op per line, words as esc()

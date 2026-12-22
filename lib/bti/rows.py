@@ -4,12 +4,13 @@
 The image half of winbcachefs's corpus.py ROWS, DEVICE_ROWS, REFUSALS and DAMAGED (bd3971c). What
 stays there: whether export must succeed, casefold aliases, every expected exit code and message.
 ANDROID_ROWS are another consumer's: the trees, format options, UUID and labels of its own image script.
+NEXT_ROWS, NEXT_DAMAGED and PARTITIONS were made here, for both.
 Python data, no TOML: any Python 3.9+.
 """
 
 import os
 
-from . import superblock, trees
+from . import manifest, superblock, trees
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MANIFESTS = os.path.join(ROOT, "manifests")
@@ -97,7 +98,12 @@ ANDROID_ROWS = {
     "smoke-many": android("smoke-many", "abfs-many", dirents_min=2),
     "usb-stick": android("usb-stick", "abfs-usb-stick", size=256 << 20),
 }
-ROWS = {**WINDI_ROWS, **ANDROID_ROWS}
+# The rows of both consumers (profile android-next). symlinks holds all of the consumer's kind `links`.
+NEXT_ROWS = {
+    "symlinks": android("symlinks", "abfs-links"),
+    "smoke-mixed": android("smoke-mixed", "abfs-smoke-mixed"),  # the base of damaged-dirent, and healthy
+}
+ROWS = {**WINDI_ROWS, **ANDROID_ROWS, **NEXT_ROWS}
 
 # winbcachefs's rows on real partitions (its realdev.py): never images; only their trees are made here.
 # Their device-only fields (members, partitions) stay with the consumer.
@@ -137,11 +143,25 @@ REFUSALS = {
 
 # Damaged rows: a copy of the base row's image, broken by `FIXTURE --damage IMG OPS` with the ops file
 # holding the one line @ops. (base, ops)
-DAMAGED = {
+WINDI_DAMAGED = {
     "dangling-subvol": ("snapshots", "dangling-subvol /keep/ghost 999"),
     "subvol-loop": ("snapshots", "subvol-loop /vol/x/back"),
     "drop-subvol": ("snapshots", "drop-subvol /snaps/s2"),
 }
+NEXT_DAMAGED = {
+    # described by OUT/ROW/damaged.tsv, see damaged_text()
+    "damaged-dirent": ("smoke-mixed", "dangling-dirent /mixed/ghost 999999"),
+}
+DAMAGED = {**WINDI_DAMAGED, **NEXT_DAMAGED}
+
+# Partition rows: a disk image with a partition table (partition.py), a stub first partition and the base
+# row's image as the second. (base, table)
+PARTITIONS = {
+    "partition-gpt": ("smoke", "gpt"),
+    "partition-mbr": ("smoke", "mbr"),
+}
+
+DAMAGED_HEADER = "# path\tstate (bytes as \\xHH)\n"  # of damaged.tsv
 
 # winbcachefs's CI rows (corpus.py SUBSET) and its bundle's (BUNDLE_ROWS)
 SUBSET = ("v1.40-plain", "compress-zstd", "names", "v1.37-empty", "casefold", "multi-2dev", "encrypted", "snapshots")
@@ -150,24 +170,28 @@ BUNDLE_ROWS = ("v1.40-plain", "compress-zstd", "names", "v1.37-empty", "casefold
 
 DEFAULT_PROFILE = "smoke"  # what bti build makes when neither --profile nor --row is given
 
-# Profiles of the rows above (android-next comes with its rows, plan S5).
+# Profiles of the rows above. winbcachefs's hold its own rows only: a new row joins them when it adopts it.
 PROFILES = {
     "smoke": (("smoke",), "the default of `bti build`: one 64 MiB image, `bcachefs` only"),
     "android": (tuple(ANDROID_ROWS), "an Android reader: files, directories and symlinks only"),
+    "android-next": (tuple(PARTITIONS) + tuple(NEXT_DAMAGED) + ("symlinks", "snapshots", "v1.37-empty", "multi-2dev"),
+                     "what an Android reader takes up next: partitions, damage, symlinks, snapshots, devices"),
     "windi-subset": (SUBSET + tuple(REFUSALS), "winbcachefs CI (port-corpus)"),
-    "windi-bundle": (BUNDLE_ROWS + tuple(REFUSALS) + tuple(DAMAGED), "winbcachefs `corpus.py bundle`"),
-    "windi-full": (tuple(WINDI_ROWS) + tuple(REFUSALS) + tuple(DAMAGED), "winbcachefs `scripts/verify.sh 1`"),
+    "windi-bundle": (BUNDLE_ROWS + tuple(REFUSALS) + tuple(WINDI_DAMAGED), "winbcachefs `corpus.py bundle`"),
+    "windi-full": (tuple(WINDI_ROWS) + tuple(REFUSALS) + tuple(WINDI_DAMAGED),
+                   "winbcachefs `scripts/verify.sh 1`"),
     "old-versions": (tuple("v%s-empty" % v for v in OLD_VERSIONS), "old on-disk versions"),
     "compression": (("compress-lz4", "compress-gzip", "compress-zstd"), "compressed extents"),
-    "snapshots": (("snapshots", "snapshots-deep") + tuple(DAMAGED), "subvolumes, snapshots, damaged subvolumes"),
+    "snapshots": (("snapshots", "snapshots-deep") + tuple(WINDI_DAMAGED),
+                  "subvolumes, snapshots, damaged subvolumes"),
     "refusals": (tuple(REFUSALS), "superblocks a reader must refuse (or read, future-minor-ok)"),
     "device-trees": (tuple(DEVICE_ROWS), "trees for real partitions (gen only)"),
 }
 
 
 def names():
-    """Every row name: image rows, device rows, refusal and damaged rows (one namespace)."""
-    return list(ROWS) + list(DEVICE_ROWS) + list(REFUSALS) + list(DAMAGED)
+    """Every row name: image rows, device rows, refusal, damaged and partition rows (one namespace)."""
+    return list(ROWS) + list(DEVICE_ROWS) + list(REFUSALS) + list(DAMAGED) + list(PARTITIONS)
 
 
 def tree_of(row):
@@ -181,11 +205,10 @@ def generate(row, d):
 
 
 def base_of(name):
-    """The image row a refusal or damaged row is a changed copy of; None for an image row."""
-    if name in REFUSALS:
-        return REFUSALS[name][0]
-    if name in DAMAGED:
-        return DAMAGED[name][0]
+    """The image row that a refusal, damaged or partition row is made from; None for an image row."""
+    for table in (REFUSALS, DAMAGED, PARTITIONS):
+        if name in table:
+            return table[name][0]
     return None
 
 
@@ -195,14 +218,14 @@ def needs(name):
         return []
     if name in DAMAGED:  # the base row's, and the fixture for --damage
         return [n for n in needs(DAMAGED[name][0]) if n != "fixture"] + ["fixture"]
-    if name in REFUSALS:
-        return needs(REFUSALS[name][0])
+    if base_of(name):
+        return needs(base_of(name))
     spec = ROWS[name]  # bcachefs formats, or runs the self-checks of what the writer formatted
     return ["bcachefs"] + (["writer"] if spec["writer"] else []) + (["fixture"] if spec["fixture"] else [])
 
 
 def passphrase(row):
-    """The passphrase line of @row (of its base, for a refusal or damaged row); b"" when it is not locked."""
+    """The passphrase line of @row (of its base, for a row made from one); b"" when it is not locked."""
     spec = SPECS[base_of(row) or row]
     return (spec["passphrase"] or PASSPHRASE) if spec["locked"] else b""
 
@@ -230,6 +253,25 @@ def change_refusal(name, img):
 def refusal_change_text(name):
     _, function, args = REFUSALS[name]
     return " ".join([function] + [str(a) for a in args])
+
+
+def damaged_text(name, m):
+    """damaged.tsv of damaged row @name, whose base has the manifest @m: the path its op damages and the
+    healthy entries of the same directory, by raw path."""
+    path = manifest.unesc(DAMAGED[name][1].split()[1]).lstrip(b"/")
+    head = path.rpartition(b"/")[0]
+    states = {p: "healthy" for p in m if p.rpartition(b"/")[0] == head}
+    states[path] = "damaged"
+    return DAMAGED_HEADER + "".join("%s\t%s\n" % (manifest.esc(p), states[p]) for p in sorted(states))
+
+
+def change_of(name):
+    """(kind, what is done to the base's image) of refusal, damaged or partition row @name."""
+    if name in REFUSALS:
+        return "refusal", refusal_change_text(name)
+    if name in DAMAGED:
+        return "damaged", DAMAGED[name][1]
+    return "partition", "partition 2 of a disk with a table of type %s" % PARTITIONS[name][1]
 
 
 def profile_rows(profile):

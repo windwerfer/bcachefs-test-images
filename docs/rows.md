@@ -34,6 +34,8 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 | `smoke-encrypted` | smoke | `smoke` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-encrypted` `--encrypted` `--no_passphrase` | 1 | locked, clear_key, self-checks=1 | bcachefs |
 | `smoke-many` | smoke-many | `smoke-many` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-many` | 1 | dirents_min=2 | bcachefs |
 | `usb-stick` | usb-stick | `usb-stick` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-usb-stick` | 1 | size=256MiB | bcachefs |
+| `symlinks` | symlinks | `symlinks` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-links` | 1 |  | bcachefs |
+| `smoke-mixed` | smoke-mixed | `smoke-mixed` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-smoke-mixed` | 1 |  | bcachefs |
 
 ## Device rows (their trees only: `bti gen`)
 
@@ -70,6 +72,14 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 | `dangling-subvol` | `snapshots` | `dangling-subvol /keep/ghost 999` | bcachefs, fixture |
 | `subvol-loop` | `snapshots` | `subvol-loop /vol/x/back` | bcachefs, fixture |
 | `drop-subvol` | `snapshots` | `drop-subvol /snaps/s2` | bcachefs, fixture |
+| `damaged-dirent` | `smoke-mixed` | `dangling-dirent /mixed/ghost 999999` | bcachefs, fixture |
+
+## Partition rows
+
+| Row | Base | Table | Partitions | Needs |
+|---|---|---|---|---|
+| `partition-gpt` | `smoke` | gpt | 1: NTFS signature only, 2: the base's image | bcachefs |
+| `partition-mbr` | `smoke` | mbr | 1: exFAT signature only, 2: the base's image | bcachefs |
 
 ## Profiles
 
@@ -77,6 +87,7 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 |---|---|---|
 | `smoke` | `smoke` | the default of `bti build`: one 64 MiB image, `bcachefs` only |
 | `android` | `smoke` `smoke-zstd` `smoke-encrypted` `smoke-many` `usb-stick` | an Android reader: files, directories and symlinks only |
+| `android-next` | `partition-gpt` `partition-mbr` `damaged-dirent` `symlinks` `snapshots` `v1.37-empty` `multi-2dev` | what an Android reader takes up next: partitions, damage, symlinks, snapshots, devices |
 | `windi-subset` | `v1.40-plain` `compress-zstd` `names` `v1.37-empty` `casefold` `multi-2dev` `encrypted` `snapshots` `future-minor-ok` `future-incompat` `future-major` `unknown-incompat` `unknown-incompat-hi` `clean-bit-cleared` `scrypt-huge` | winbcachefs CI (port-corpus) |
 | `windi-bundle` | `v1.40-plain` `compress-zstd` `names` `v1.37-empty` `casefold` `multi-2dev` `encrypted` `unclean` `snapshots` `future-minor-ok` `future-incompat` `future-major` `unknown-incompat` `unknown-incompat-hi` `clean-bit-cleared` `scrypt-huge` `dangling-subvol` `subvol-loop` `drop-subvol` | winbcachefs `corpus.py bundle` |
 | `windi-full` | `v1.40-plain` `compress-lz4` `compress-gzip` `compress-zstd` `names` `v1.0-empty` `v1.1-empty` `v1.9-empty` `v1.24-empty` `v1.33-empty` `v1.37-empty` `unclean` `casefold` `big-dir` `multi-2dev` `encrypted` `encrypted-zstd` `encrypted-big-dir` `snapshots` `snapshots-deep` `future-minor-ok` `future-incompat` `future-major` `unknown-incompat` `unknown-incompat-hi` `clean-bit-cleared` `scrypt-huge` `dangling-subvol` `subvol-loop` `drop-subvol` | winbcachefs `scripts/verify.sh 1` |

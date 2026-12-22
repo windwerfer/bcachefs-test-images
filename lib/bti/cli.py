@@ -33,9 +33,10 @@ def outside(path, what):
 def image_row(row):
     if row in rows.SPECS:
         return row
-    if row in rows.REFUSALS or row in rows.DAMAGED:
-        raise Usage("%s is a changed copy of %s and has no tree of its own: gen %s" % (row, rows.base_of(row),
-                                                                                       rows.base_of(row)))
+    if row in rows.names():
+        made = "made from" if row in rows.PARTITIONS else "a changed copy of"
+        raise Usage("%s is %s %s and has no tree of its own: gen %s" % (row, made, rows.base_of(row),
+                                                                        rows.base_of(row)))
     raise Usage("no such row: %s (bti list)" % row)
 
 
@@ -50,6 +51,8 @@ def describe(name):
         return "refusal", "%s, superblock %s" % (rows.base_of(name), rows.refusal_change_text(name)), rows.needs(name)
     if name in rows.DAMAGED:
         return "damaged", "%s, fixture --damage: %s" % (rows.base_of(name), rows.DAMAGED[name][1]), rows.needs(name)
+    if name in rows.PARTITIONS:
+        return "partition", "%s, %s" % (rows.base_of(name), rows.change_of(name)[1]), rows.needs(name)
     spec = rows.SPECS[name]
     what = "kind %s" % spec["kind"]
     if spec["tree"]:
@@ -88,7 +91,8 @@ def markdown(names):
         ("Device rows (their trees only: `bti gen`)", rows.DEVICE_ROWS,
          ("Row", "Kind", "Tree", "Format arguments", "Devices", "Flags", "Needs")),
         ("Refusal rows", rows.REFUSALS, ("Row", "Base", "Superblock change", "Needs")),
-        ("Damaged rows", rows.DAMAGED, ("Row", "Base", "Fixture `--damage` ops", "Needs")))
+        ("Damaged rows", rows.DAMAGED, ("Row", "Base", "Fixture `--damage` ops", "Needs")),
+        ("Partition rows", rows.PARTITIONS, ("Row", "Base", "Table", "Partitions", "Needs")))
     for title, table, head in sections:
         mine = [n for n in table if n in want]
         if not mine:
@@ -99,6 +103,9 @@ def markdown(names):
                 cells = [code(n), code(rows.base_of(n)), code(rows.refusal_change_text(n))]
             elif table is rows.DAMAGED:
                 cells = [code(n), code(rows.base_of(n)), code(rows.DAMAGED[n][1])]
+            elif table is rows.PARTITIONS:
+                cells = [code(n), code(rows.base_of(n)), table[n][1],
+                         "1: %s signature only, 2: the base's image" % {"gpt": "NTFS", "mbr": "exFAT"}[table[n][1]]]
             else:
                 s = table[n]
                 cells = [code(n), s["kind"], code(rows.tree_of(n)),

@@ -54,6 +54,13 @@ class Projection(unittest.TestCase):
                 _, m = rows.generate(row, d)
                 self.assertEqual(hashlib.sha256(manifest.abfs_text(m)).hexdigest(), want)
 
+    def test_symlinks_holds_the_consumer_s_kind_links(self):
+        """All but symlinks/ is its kind `links`, byte for byte (its script and tree-manifest.py, 2026-12-22)."""
+        data = manifest.abfs_text(manifest.read_manifest(os.path.join(rows.MANIFESTS, "symlinks.tsv")))
+        lines = [x for x in data.splitlines(True) if not x.split(b"\t")[3].startswith(b"symlinks")]
+        self.assertEqual(hashlib.sha256(b"".join(lines)).hexdigest(),
+                         "1d079466ed67b25bf791088941e8bdac887f3ecbcab0116d85f25660be3261d1")
+
     def test_the_lines(self):
         self.assertEqual(manifest.abfs_text(TREE), b"".join((
             b"f\t1\t" + SHA.encode() + b"\ta\xff b\\\t-\n",
