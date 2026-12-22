@@ -44,6 +44,8 @@ Images are not committed. Each consumer builds them from these recipes with its 
 
 Every row is in [docs/rows.md](docs/rows.md), which `./bti list --markdown` writes.
 
+Bugs of the engine that one port found and the others share are in [docs/engine-findings.md](docs/engine-findings.md).
+
 ### Building images
 
 ```sh
