@@ -15,13 +15,13 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 |---|---|---|---|---|---|
 | [E1](#e1) | journal replay freed at another layout than allocated | ready | fixed (0004) | fixed (0011, 2026-12-22) | fixed (0003) |
 | [E2](#e2) | superblock repair panics on a section that does not fit | ready | fixed (0005) | fixed (0012, 2026-12-22) | fixed (0004) |
-| [E3](#e3) | damaged keys are dropped and the read still succeeds | being written | affected | affected (2026-12-22) | not checked |
+| [E3](#e3) | damaged keys are dropped and the read still succeeds | ready, in the reader | fixed (`bcw`, 2026-12-23) | affected (2026-12-22) | not checked |
 | [E4](#e4) | `first_bucket` past `nbuckets` is accepted | ready | fixed (0006) | fixed (0013, 2026-12-22) | not checked |
 | [E5](#e5) | a dropped journal key with a btree id above 63 panics | ready | fixed (0007) | fixed (0014, 2026-12-22) | not checked |
 | [E6](#e6) | panic in `journal/validate.rs:318` | ready | fixed (0008) | fixed (0015, 2026-12-22) | not checked |
 | [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | fixed (0016, 2026-12-22) | not checked |
 | [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
-| [E9](#e9) | a damaged child pointer keeps the reader busy for ever | being written | affected | not checked | not checked |
+| [E9](#e9) | a damaged child pointer keeps the reader busy for ever | ready | fixed (0013, 2026-12-23) | not checked | not checked |
 | [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not checked | affected (2026-12-22) | not checked |
 | [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not checked | affected (2026-12-22) | not checked |
 
@@ -52,8 +52,9 @@ in memory, logs "flagging btree ... lost data" and goes on. A reader that does n
 - **See it:** row `snapshots`, variant `flip-01-block736` of `bti mutate` (one flipped bit). `bcw` listed 51 of 53 paths and
   exported 23 of 24 files with exit 0. Four more variants gave a wrong answer with exit 0. Images differ from build to
   build, so compare every variant's answer with the undamaged image's rather than looking for this one.
-- **Fix:** not in the engine. Each reader has to notice the state and tell the user. winbcachefs is writing its own; how it
-  reads the state will be noted here.
+- **Fix:** not in the engine. Each reader has to notice the state and tell the user. winbcachefs reads it
+  in `crates/bcw/src/damage.rs`: after the answer it looks at the btrees flagged as lost, at nodes and replayed journal entries
+  with a wrong checksum, and at missing roots, and ends with an error. It says at the top what each btree means for a reader.
 - **For tests:** "no crash, no hang" is not enough. Compare what a successful read returned.
 
 ## E4
@@ -89,8 +90,12 @@ image, also when it has no snapshots and could be read before. A reader still ha
 ## E9
 
 A child pointer in a btree node that is a copy of an earlier sibling, or that has its parent's `seq`, makes a walk over the
-btree run for ever at full load. Any reader that lists a directory tree can meet it. Until there is a fix, only a time limit
-helps.
+btree run for ever at full load. Any reader that lists a directory tree can meet it.
+
+- **Why:** a node read from the disk is checked against its pointer; one found in the cache was not, and the lookup never ended.
+- **Fix:** winbcachefs `patches/0013`, on top of 0006 to 0012: such a pointer is an error. Reviewed on 2026-12-23: no healthy
+  filesystem refused, also under a read-write stress. Tested on Linux and in the port's own tests; `fsck` ends too, but does not
+  repair the pointer.
 
 ## E10
 
