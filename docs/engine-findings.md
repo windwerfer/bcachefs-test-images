@@ -232,7 +232,7 @@ of the engine: a reader never meets it. Found by winbcachefs, 2026-12-23.
 - **Why** (read, not proved with an older version): since bda6a9e30 and what follows it (2026-09-18) free space is counted by how many
   different devices can hold a copy. With one device the space for two copies is 0. The reason given there is a good one: before,
   space was reported that could not be used, and fewer copies were written than asked for.
-- **Upstream:** `master` (b25ace8dd) still counts by devices, only read, not run. `testing` not looked at. Nor were the reported issues searched.
+- **Upstream:** `master` (b25ace8dd) still counts by devices, only read, not run. The public issues have no report with this error (searched 2026-12-23).
 
 **Not a bug, but a question: why never two copies on one device?** That rule is on purpose. bda6a9e30 says "A device holds at most one
 copy of anything", the handbook that the allocator avoids "placing multiple replicas on the same device", and a key with two pointers
