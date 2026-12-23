@@ -182,13 +182,18 @@ An image whose `accounting` leaf cannot be read: now and then the open waits for
 without a message. Found by androidbcachefs on 2026-12-23.
 
 - **See it:** a cleanly unmounted 64 MiB image with 10,000 files; let each read of one `accounting` leaf (not the root) fail,
-  here at byte 15400960. 5 of 78 opens did not end within 25 s, the others were right in 2 to 3 s. Repeat it at least 60
+  here at byte 15400960. 12 of 143 opens did not end within 25 s, the others were right in 2 to 3 s. Repeat it at least 60
   times.
-- **Where:** `check_topology` repairs the gap that the lost leaf left, through keys of its own. `journal_replay()` then
-  flushes at once (`init/recovery.rs:538`) and waits in `flush_pins()` (`journal/reclaim.rs:764`) for `reclaim_flush_wait`.
-  No other thread was at work in the 4 cases with stacks. **Why is not known:** a lost wakeup, or a journal pin that nobody
-  drops.
+- **Where:** `check_topology` repairs the gap that the lost leaf left, through keys of its own, so `journal_replay()` flushes
+  at its end (`init/recovery.rs:538`) and waits in `flush_pins()` (`journal/reclaim.rs:764`) until every journal pin is gone.
+  One stays: that of a btree write buffer, already on the list "flushed". 8 of 8 hangs looked at had it, unchanged for up to
+  20 s; waking the waiter does not help.
+- **Why** (read, not proved by a fix): the pin's flush only starts the buffer's worker (`btree/write_buffer.rs:411`). Before
+  `accounting_replay_done` is set (`init/recovery.rs:448`) the worker may not write accounting keys: it keeps them "for next
+  time", and the pin (`btree/write_buffer/flush.rs:532`), and stops (`write_buffer.rs:511`). If the journal's reclaim thread
+  asks that early, nobody asks again: a pin on the list "flushed" is not picked twice. So it is a race.
+- **A fix to try:** start the write buffers' workers once more after `accounting_replay_done` is set.
 - **`recovery_passes_skip_scheduled` seems to avoid it:** 20 of 20 opens ended, also with `norecovery`. Without
   `check_topology` there are no such keys, and that flush is left out.
-- **Upstream:** no patch of ours touches this. `master` (4a5d18716) also flushes right after the replay (only read, not
-  tried).
+- **Upstream:** no patch of ours touches this. `master` (4a5d18716) flushes there too, and its worker stops the same way
+  (only read, not tried).
