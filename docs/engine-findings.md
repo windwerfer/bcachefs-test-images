@@ -21,9 +21,11 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E6](#e6) | panic in `journal/validate.rs:318` | ready | fixed (0008) | fixed (0015, 2026-12-22) | not checked |
 | [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | fixed (0016, 2026-12-22) | not checked |
 | [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
-| [E9](#e9) | a damaged child pointer keeps the reader busy for ever | ready | fixed (0013, 2026-12-23) | not checked | not checked |
+| [E9](#e9) | a damaged child pointer keeps the reader busy for ever, or panics | ready | fixed (0013, 2026-12-23) | affected (2026-12-23) | not checked |
 | [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not affected (`bcw`, 2026-12-23): opens with `norecovery` | affected (2026-12-22) | not checked |
 | [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not affected (`bcw`, 2026-12-23): noticed by the reader | affected (2026-12-22) | not checked |
+| [E12](#e12) | a damaged freespace node: the open never ends, at full load | none | not checked | affected (2026-12-23) | not checked |
+| [E13](#e13) | a journal bucket that cannot be read: the open waits for ever | none | not checked | affected (2026-12-23) | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
 
@@ -96,6 +98,15 @@ btree run for ever at full load. Any reader that lists a directory tree can meet
 - **Fix:** winbcachefs `patches/0013`, on top of 0006 to 0012: such a pointer is an error. Reviewed on 2026-12-23: no healthy
   filesystem refused, also under a read-write stress. Tested on Linux and in the port's own tests; `fsck` ends too, but does not
   repair the pointer.
+- **It panics too** (androidbcachefs, 2026-12-23): `btree/iter.rs:694`, "node ending at ..., before the iterator's position
+  ...", when the nodes themselves are walked, as `check_topology` does in the open. **One flipped bit is enough, checksums or
+  not:** an interior node keeps older versions of a child's pointer in its earlier bsets. A flip in the position of an older
+  one makes it a key of its own, a second pointer to a node that is in the cache. The wrong checksum is only noted, the keys
+  are kept.
+- **See the panic:** an image with 10,000 files; in the root of `backpointers`, an older version of a child's pointer, bit 46
+  of its position's `inode` (packed key: byte 21, bit 6, here 0x00 to 0x40). 3 of 3 opens panicked. With `patches/0013` each
+  open is refused (`btree_need_topology_repair`). With `recovery_passes_skip_scheduled` the image opens and every file is
+  right, 3 of 3.
 
 ## E10
 
@@ -117,3 +128,42 @@ a key. A reader that looks at the recorded loss (E3) cannot see it, as nothing i
 13 as 40, 62 and 29, or as another btree. No panic. `list -R` gave the right answer or an error each time, and `export` an error with the
 extents root as 1, 3 or 40. `bcw` opens with `norecovery`, so the check passes, where E10 panics, do not run; and it knows which btrees are
 never empty, and that an inode with sectors needs extents (`crates/bcw/src/damage.rs`). Not tried: a root in an unclean journal.
+
+## E12
+
+An open, read-only and with `nochanges` too, that never ends and keeps a processor busy, after damage to a node of the
+`freespace` btree, which no reader needs. Found by androidbcachefs on 2026-12-23.
+
+- **See it:** a compressed 64 MiB image, cleanly unmounted. In the one node of `freespace`, a leaf, flip a bit in the `seq`
+  of its second bset (byte 533 of the node, bit 5, here 0x30 to 0x10). All bsets after the first are lost ("btree node data
+  missing: expected 13 sectors, found 1"). 2 of 3 opens did not end, 3 of 3 in the review before; the third was right, with
+  the loss on record. The last line of the log, "Running the following recovery passes in the background: check_alloc_info",
+  misleads: with `nochanges` that pass is never started.
+- **Why:** the engine rewrites the damaged node in memory, and that commit needs a new btree node. The counters say that
+  buckets are free, the `freespace` btree has none: `no_buckets_found` (`alloc/bucket_alloc.rs:520`). `bucket_alloc_from()`
+  (`:429`) looks in the alloc btree instead only as long as `pass_done` is before `check_alloc_info`, and later passes have
+  run by then. `alloc_sectors_wp()` (`alloc/sector_alloc.rs:173`) takes the error for one that was waited for, and tries
+  again at once, for ever, with the write point locked. The open, on its way back to read-only, waits for that lock
+  (`writepoint_stop()`, `alloc/write_point.rs:328`).
+- **`recovery_passes_skip_scheduled` does not help:** 3 of 3 opens did not end.
+- **Upstream:** no patch of ours touches these files. In `master` of 2026-12-22 (4a5d18716) both places read the same; not
+  tried there.
+
+## E13
+
+An unclean image whose journal bucket with the last flush cannot be read: the open waits for ever in `journal_replay`,
+without load, after "Journal stuck? Waited for 10s, err journal_full". One failed read is enough, as from a bad cable. Found
+by androidbcachefs on 2026-12-23.
+
+- **See it:** a 64 MiB image whose writer was killed, its journal 8 buckets, all in use. Let the read of the bucket with the
+  last flush fail (here at byte 2228224, entry 68 of 63 to 71), once or each time: 4 of 4 opens did not end, 4 of 4 in the
+  review before.
+- **Why:** a failed read is only logged (`journal/read.rs`, `read_bucket()`). The replay then starts from the flush before,
+  whose entries begin in the oldest bucket: no journal space is left (`available 0`). `journal_replay()`
+  (`init/recovery.rs:411`) first writes the message "Starting journal replay" to the journal and waits for space without a
+  limit (`res_get_slowpath()`, `journal/journal.rs:1864`). Only the replay that has not begun could free some. `nochanges`
+  does not change that.
+- **`recovery_passes_skip_scheduled` does not help:** 4 of 4 opens did not end; `journal_replay` always runs.
+- **For a reader:** a time limit for the open; after a single failed read a new open can succeed.
+- **Upstream:** no patch of ours touches this. In `master` of 2026-12-22 (4a5d18716) the message is written first too; not
+  tried there.
