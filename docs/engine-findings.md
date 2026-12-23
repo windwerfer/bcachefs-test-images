@@ -28,6 +28,7 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E13](#e13) | a journal bucket that cannot be read: the open waits for ever | none | not checked | ends (2026-12-23): opens with `norecovery`; the answers can be an older state, and the reader knows that a read failed | not checked |
 | [E14](#e14) | an accounting node that cannot be read: the open sometimes waits for ever | none | not checked | affected (2026-12-23) | not checked |
 | [E15](#e15) | a half-written newest journal entry: the engine drops older ones it needs, and refuses the disk | ready | affected (its manager's note, 2026-12-23) | fixed (0021, 2026-12-23) | not checked |
+| [E16](#e16) | two copies of the index, or of the data, on one disk: "no space" on an empty disk | none | not affected (2026-12-23): it only reads | not checked | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
 
@@ -217,3 +218,26 @@ missing under `errors=continue`, though its journal has all that the flush befor
   device). It also opens a disk marked unclean whose superblock lists no journal (`clean-bit-cleared`); the patch does not.
 - **Upstream** (only read): `master` is the pin 66f0d49. `testing` (607772c13) and `for-1.41` (6a286abb1) have rewritten the
   read, and still take `last_seq` without looking at the checksum. The patch does not apply there as it is.
+
+## E16
+
+A single disk cannot be formatted with two copies of the index (`--metadata_replicas=2`), though upstream's handbook says that a
+file system on one device may ask for two copies, and gets the second when a second device is added. This is in the writing half
+of the engine: a reader never meets it. Found by winbcachefs, 2026-12-23.
+
+- **See it:** `truncate -s 4G x.img; bcachefs format --metadata_replicas=2 x.img` ends with `ENOSPC_disk_reservation at
+  alloc/capacity.rs:886`. Unmodified tools 1.39.7, and 1.40.2 in a VM (kernel 7.3.4). With 1.39.7 at 256 MiB, 1 GiB and 4 GiB: the
+  size does not matter. `--data_replicas=2` (1.40.2): the format works, then copying a 5 MB file fails with "No space left on device".
+  With `--durability=2` added it works, but writes one real copy.
+- **Why** (read, not proved with an older version): since bda6a9e30 and what follows it (2026-09-18) free space is counted by how many
+  different devices can hold a copy. With one device the space for two copies is 0. The reason given there is a good one: before,
+  space was reported that could not be used, and fewer copies were written than asked for.
+- **Upstream:** `master` (b25ace8dd) still counts by devices, only read, not run. `testing` not looked at. Nor were the reported issues searched.
+
+**Not a bug, but a question: why never two copies on one device?** That rule is on purpose. bda6a9e30 says "A device holds at most one
+copy of anything", the handbook that the allocator avoids "placing multiple replicas on the same device", and a key with two pointers
+to one device is invalid (`ptr_to_duplicate_device`). No reason was found in the source, the handbook or a short web search. So on
+one disk the index always has one copy, and one flipped bit in it puts every file under that node in doubt; Btrfs keeps two copies there by
+default. The index is small: about 1 MB for 1 GB in 4 files, about 10 MB for 20,000 files of 6 kB (two test images). To allow it, the
+allocator, the key check and probably the space accounting and repair would change, and older versions would call the second copy an error, so it
+needs a new format version. A fix of the bug above would not bring it. To ask upstream one day, only on the owner's word.
