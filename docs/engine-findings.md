@@ -15,17 +15,17 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 |---|---|---|---|---|---|
 | [E1](#e1) | journal replay freed at another layout than allocated | ready | fixed (0004) | fixed (0011, 2026-12-22) | fixed (0003) |
 | [E2](#e2) | superblock repair panics on a section that does not fit | ready | fixed (0005) | fixed (0012, 2026-12-22) | fixed (0004) |
-| [E3](#e3) | damaged keys are dropped and the read still succeeds | ready, in the reader | fixed (`bcw`, 2026-12-23) | affected (2026-12-22) | not checked |
+| [E3](#e3) | damaged keys are dropped and the read still succeeds | ready, in the reader | fixed (`bcw`, 2026-12-23) | detected in the reader, not shown to the user yet (2026-12-23) | not checked |
 | [E4](#e4) | `first_bucket` past `nbuckets` is accepted | ready | fixed (0006) | fixed (0013, 2026-12-22) | not checked |
 | [E5](#e5) | a dropped journal key with a btree id above 63 panics | ready | fixed (0007) | fixed (0014, 2026-12-22) | not checked |
 | [E6](#e6) | panic in `journal/validate.rs:318` | ready | fixed (0008) | fixed (0015, 2026-12-22) | not checked |
 | [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | fixed (0016, 2026-12-22) | not checked |
 | [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
-| [E9](#e9) | a damaged child pointer keeps the reader busy for ever, or panics | ready | fixed (0013, 2026-12-23) | affected (2026-12-23) | not checked |
-| [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not affected (`bcw`, 2026-12-23): opens with `norecovery` | affected (2026-12-22) | not checked |
+| [E9](#e9) | a damaged child pointer keeps the reader busy for ever, or panics | ready | fixed (0013, 2026-12-23) | fixed (0020, 2026-12-23) | not checked |
+| [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not affected (`bcw`, 2026-12-23): opens with `norecovery` | not affected any more (2026-12-23): opens with `norecovery`, and says damaged | not checked |
 | [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not affected (`bcw`, 2026-12-23): noticed by the reader | affected (2026-12-22) | not checked |
-| [E12](#e12) | a damaged freespace node: the open never ends, at full load | none | not checked | affected (2026-12-23) | not checked |
-| [E13](#e13) | a journal bucket that cannot be read: the open waits for ever | none | not checked | affected (2026-12-23) | not checked |
+| [E12](#e12) | a damaged freespace node: the open never ends, at full load | none | not checked | not affected any more (2026-12-23): opens with `norecovery` | not checked |
+| [E13](#e13) | a journal bucket that cannot be read: the open waits for ever | none | not checked | ends (2026-12-23): opens with `norecovery`; the answers can be an older state, and the reader knows that a read failed | not checked |
 | [E14](#e14) | an accounting node that cannot be read: the open sometimes waits for ever | none | not checked | affected (2026-12-23) | not checked |
 | [E15](#e15) | a half-written newest journal entry: the engine drops older ones it needs, and refuses the disk | ready | affected (its manager's note, 2026-12-23) | fixed (0021, 2026-12-23) | not checked |
 
