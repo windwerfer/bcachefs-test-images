@@ -22,8 +22,8 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | fixed (0016, 2026-12-22) | not checked |
 | [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
 | [E9](#e9) | a damaged child pointer keeps the reader busy for ever | ready | fixed (0013, 2026-12-23) | not checked | not checked |
-| [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not checked | affected (2026-12-22) | not checked |
-| [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not checked | affected (2026-12-22) | not checked |
+| [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not affected (`bcw`, 2026-12-23): opens with `norecovery` | affected (2026-12-22) | not checked |
+| [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not affected (`bcw`, 2026-12-23): noticed by the reader | affected (2026-12-22) | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
 
@@ -112,3 +112,8 @@ checksum made again) the filesystem opens as an empty directory: no error, no "l
 with the extents root in an unclean journal, with wrong file contents. The fix for E8 covers only a root entry left without
 a key. A reader that looks at the recorded loss (E3) cannot see it, as nothing is recorded. Found by androidbcachefs on
 2026-12-22.
+
+**winbcachefs, 2026-12-23, E10 and E11:** 13 copies of one cleanly unmounted image, a root in its clean section relabelled: 17, 0, 1, 2, 8 and
+13 as 40, 62 and 29, or as another btree. No panic. `list -R` gave the right answer or an error each time, and `export` an error with the
+extents root as 1, 3 or 40. `bcw` opens with `norecovery`, so the check passes, where E10 panics, do not run; and it knows which btrees are
+never empty, and that an inode with sectors needs extents (`crates/bcw/src/damage.rs`). Not tried: a root in an unclean journal.
