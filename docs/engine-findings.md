@@ -26,6 +26,7 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not affected (`bcw`, 2026-12-23): noticed by the reader | affected (2026-12-22) | not checked |
 | [E12](#e12) | a damaged freespace node: the open never ends, at full load | none | not checked | affected (2026-12-23) | not checked |
 | [E13](#e13) | a journal bucket that cannot be read: the open waits for ever | none | not checked | affected (2026-12-23) | not checked |
+| [E14](#e14) | an accounting node that cannot be read: the open sometimes waits for ever | none | not checked | affected (2026-12-23) | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
 
@@ -107,6 +108,9 @@ btree run for ever at full load. Any reader that lists a directory tree can meet
   of its position's `inode` (packed key: byte 21, bit 6, here 0x00 to 0x40). 3 of 3 opens panicked. With `patches/0013` each
   open is refused (`btree_need_topology_repair`). With `recovery_passes_skip_scheduled` the image opens and every file is
   right, 3 of 3.
+- **The same flip in `dirents` or `inodes`** (the same image, 8 flips, one open and walk each): 1 panic and 2 endless opens
+  or walks; with `recovery_passes_skip_scheduled` no panic but 3 endless ones, so the option does not replace the patch. With
+  `patches/0013` all 8 ended either way, right or with an error.
 
 ## E10
 
@@ -145,7 +149,9 @@ An open, read-only and with `nochanges` too, that never ends and keeps a process
   run by then. `alloc_sectors_wp()` (`alloc/sector_alloc.rs:173`) takes the error for one that was waited for, and tries
   again at once, for ever, with the write point locked. The open, on its way back to read-only, waits for that lock
   (`writepoint_stop()`, `alloc/write_point.rs:328`).
-- **`recovery_passes_skip_scheduled` does not help:** 3 of 3 opens did not end.
+- **Not the compression:** the same flip in a plain 64 MiB image with 10 files: 4 of 4 opens did not end.
+- **`recovery_passes_skip_scheduled` does not help:** 7 of 7 opens did not end. With `norecovery` 3 of 3 ended, every file
+  right.
 - **Upstream:** no patch of ours touches these files. In `master` of 2026-12-22 (4a5d18716) both places read the same; not
   tried there.
 
@@ -163,7 +169,26 @@ by androidbcachefs on 2026-12-23.
   (`init/recovery.rs:411`) first writes the message "Starting journal replay" to the journal and waits for space without a
   limit (`res_get_slowpath()`, `journal/journal.rs:1864`). Only the replay that has not begun could free some. `nochanges`
   does not change that.
-- **`recovery_passes_skip_scheduled` does not help:** 4 of 4 opens did not end; `journal_replay` always runs.
+- **`recovery_passes_skip_scheduled` does not help:** 4 of 4 opens did not end; `journal_replay` always runs. With
+  `norecovery` 4 of 4 ended, but the root folder was not that of a normal open of the sound image, with
+  `journal_entries_missing` as the only sign (`norecovery` replays no journal; the sound image was not opened with it).
 - **For a reader:** a time limit for the open; after a single failed read a new open can succeed.
 - **Upstream:** no patch of ours touches this. In `master` of 2026-12-22 (4a5d18716) the message is written first too; not
   tried there.
+
+## E14
+
+An image whose `accounting` leaf cannot be read: now and then the open waits for ever in `journal_replay`, without load and
+without a message. Found by androidbcachefs on 2026-12-23.
+
+- **See it:** a cleanly unmounted 64 MiB image with 10,000 files; let each read of one `accounting` leaf (not the root) fail,
+  here at byte 15400960. 5 of 78 opens did not end within 25 s, the others were right in 2 to 3 s. Repeat it at least 60
+  times.
+- **Where:** `check_topology` repairs the gap that the lost leaf left, through keys of its own. `journal_replay()` then
+  flushes at once (`init/recovery.rs:538`) and waits in `flush_pins()` (`journal/reclaim.rs:764`) for `reclaim_flush_wait`.
+  No other thread was at work in the 4 cases with stacks. **Why is not known:** a lost wakeup, or a journal pin that nobody
+  drops.
+- **`recovery_passes_skip_scheduled` seems to avoid it:** 20 of 20 opens ended, also with `norecovery`. Without
+  `check_topology` there are no such keys, and that flush is left out.
+- **Upstream:** no patch of ours touches this. `master` (4a5d18716) also flushes right after the replay (only read, not
+  tried).
