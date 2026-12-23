@@ -27,6 +27,7 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E12](#e12) | a damaged freespace node: the open never ends, at full load | none | not checked | affected (2026-12-23) | not checked |
 | [E13](#e13) | a journal bucket that cannot be read: the open waits for ever | none | not checked | affected (2026-12-23) | not checked |
 | [E14](#e14) | an accounting node that cannot be read: the open sometimes waits for ever | none | not checked | affected (2026-12-23) | not checked |
+| [E15](#e15) | a half-written newest journal entry: the engine drops older ones it needs, and refuses the disk | ready | affected (its manager's note, 2026-12-23) | fixed (0021, 2026-12-23) | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
 
@@ -197,3 +198,22 @@ without a message. Found by androidbcachefs on 2026-12-23.
   `check_topology` there are no such keys, and that flush is left out.
 - **Upstream:** no patch of ours touches this. `master` (4a5d18716) flushes there too, and its worker stops the same way
   (only read, not tried).
+
+## E15
+
+A disk pulled out while the newest journal flush was being written is refused (`fsck_errors_not_fixed`), or read with entries
+missing under `errors=continue`, though its journal has all that the flush before needs. Found by winbcachefs (46 of its
+60 unclean images looked damaged) and androidbcachefs.
+
+- **See it:** kill `bcachefs format --source` partway, and zero the second half of the newest journal entry that is a flush. Of 40
+  such images of 64 MiB 33 were refused; 7 opened with right answers, one of them with `journal_entries_missing`.
+- **Why:** `entry_add()` (`journal/read.rs:379`) drops entries below the largest `last_seq` of the flushes read so far, and takes
+  it from an entry whose checksum is wrong too. `newest_flush()` then goes back to the flush before the torn one, whose entries,
+  or itself, are gone. The second, full read drops the same.
+- **Fix:** androidbcachefs `patches/0021`: `last_seq` counts only if the checksum is good. All 40 then answer as without the torn
+  entry, also 8 of 10 GiB with a journal of 80 MiB; sound and unclean images as before. Its test is
+  `journal_newest_flush_torn`. Not tested: encrypted, several devices, `journal_rewind`, the journal scrub.
+- **Without the patch:** the option `read_entire_journal` avoids it, but keeps the whole journal in memory (by default 1/128 of the
+  device). It also opens a disk marked unclean whose superblock lists no journal (`clean-bit-cleared`); the patch does not.
+- **Upstream** (only read): `master` is the pin 66f0d49. `testing` (607772c13) and `for-1.41` (6a286abb1) have rewritten the
+  read, and still take `last_seq` without looking at the checksum. The patch does not apply there as it is.
