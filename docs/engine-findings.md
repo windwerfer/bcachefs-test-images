@@ -1,7 +1,8 @@
 # Engine findings
 
-Bugs in bcachefs' engine (`fs/` of bcachefs-tools) that a port found and that can hit the other ports, since all build
-the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstream 66f0d49 on 2026-12-22.
+Working notes of three ports that build the same engine (`fs/` of bcachefs-tools): what one port met that can matter to the others.
+Most of it takes a damaged image, usually one made on purpose by our tests. For winbcachefs, androidbcachefs and macosbcachefs; all at
+upstream 66f0d49 on 2026-12-22.
 
 - **One entry per bug:** what goes wrong, how to see it, the fix, and a status for each port. Facts only, no messages.
 - **A port changes only its own status,** with a date: `not checked`, `affected`, `not affected` (say why), `fixed` (its
@@ -20,10 +21,10 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E5](#e5) | a dropped journal key with a btree id above 63 panics | ready | fixed (0007) | fixed (0014, 2026-12-22) | not checked |
 | [E6](#e6) | panic in `journal/validate.rs:318` | ready | fixed (0008) | fixed (0015, 2026-12-22) | not checked |
 | [E7](#e7) | panic in `alloc/accounting_mem.rs:531` | ready | fixed (0009) | fixed (0016, 2026-12-22) | not checked |
-| [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
+| [E8](#e8) | a damaged btree root panics, or its btree is lost without a record | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
 | [E9](#e9) | a damaged child pointer keeps the reader busy for ever, or panics | ready | fixed (0013, 2026-12-23) | fixed (0020, 2026-12-23) | not checked |
 | [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not affected (`bcw`, 2026-12-23): opens with `norecovery` | not affected any more (2026-12-23): opens with `norecovery`, and says damaged | not checked |
-| [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not affected (`bcw`, 2026-12-23): noticed by the reader | noticed by the reader (2026-12-24) for the four btrees that are never empty; a lost extents root by each file's sector count | not checked |
+| [E11](#e11) | a btree root relabelled as another btree is lost without a record | none | not affected (`bcw`, 2026-12-23): noticed by the reader | noticed by the reader (2026-12-24) for the four btrees that are never empty; a lost extents root by each file's sector count | not checked |
 | [E12](#e12) | a damaged freespace node: the open never ends, at full load | none | not checked | not affected any more (2026-12-23): opens with `norecovery` | not checked |
 | [E13](#e13) | a journal bucket that cannot be read: the open waits for ever | none | not checked | ends (2026-12-23): opens with `norecovery`; the answers can be an older state, and the reader knows that a read failed | not checked |
 | [E14](#e14) | an accounting node that cannot be read: the open sometimes waits for ever | none | not checked | affected (2026-12-23) | not checked |
@@ -52,8 +53,8 @@ validation. Fix: winbcachefs `patches/0005`.
 
 ## E3
 
-**The important one: files go missing and nobody is told.** The engine deletes a key it finds invalid from the btree node
-in memory, logs "flagging btree ... lost data" and goes on. A reader that does not ask for that state reports success.
+**The one every reader has to handle.** The engine drops a key it finds invalid from the btree node in memory, records it ("flagging
+btree ... lost data") and goes on. A reader has to ask for that record, or it reports success with files missing.
 
 - **See it:** row `snapshots`, variant `flip-01-block736` of `bti mutate` (one flipped bit). `bcw` listed 51 of 53 paths and
   exported 23 of 24 files with exit 0. Four more variants gave a wrong answer with exit 0. Images differ from build to
@@ -88,7 +89,7 @@ checksum. Release builds panic too. Found by the same fuzz target. Fix: winbcach
 ## E8
 
 A btree root in the journal or superblock that is damaged: a level out of range, a pointer the node cache cannot hold, or
-one that names another btree's node. The engine panicked in three ways and lost a whole btree without a word in two. Fix:
+one that names another btree's node. The engine panicked in three ways and lost a whole btree without a record in two. Fix:
 winbcachefs `patches/0007` and `0010` to `0012`; take them together and in order. Reviewed on 2026-12-22: 53 sets of healthy
 images, formats 1.0 to 1.35, read the same before and after. To know: with 0010 a damaged snapshots root refuses the whole
 image, also when it has no snapshots and could be read before. A reader still has to look at the recorded loss, see E3.
@@ -222,8 +223,8 @@ missing under `errors=continue`, though its journal has all that the flush befor
 
 ## E16
 
-A single disk cannot be formatted with two copies of the index (`--metadata_replicas=2`), though upstream's handbook says that a
-file system on one device may ask for two copies, and gets the second when a second device is added. This is in the writing half
+A single disk cannot be formatted with two copies of the index (`--metadata_replicas=2`). The handbook describes asking
+for two copies on one device, the second being written when a second device is added. This is in the writing half
 of the engine: a reader never meets it. Found by winbcachefs, 2026-12-23.
 
 - **See it:** `truncate -s 4G x.img; bcachefs format --metadata_replicas=2 x.img` ends with `ENOSPC_disk_reservation at
@@ -235,13 +236,7 @@ of the engine: a reader never meets it. Found by winbcachefs, 2026-12-23.
   space was reported that could not be used, and fewer copies were written than asked for.
 - **Upstream:** `master` (b25ace8dd) still counts by devices, only read, not run. The public issues have no report with this error (searched 2026-12-23).
 
-**Not a bug, but a question: why never two copies on one device?** That rule is on purpose. bda6a9e30 says "A device holds at most one
-copy of anything", the handbook that the allocator avoids "placing multiple replicas on the same device", and a key with two pointers
-to one device is invalid (`ptr_to_duplicate_device`). No reason was found in the source, the handbook or a short web search. So on
-one disk the index always has one copy, and one flipped bit in it puts every file under that node in doubt; Btrfs keeps two copies there by
-default. The index is small: about 1 MB for 1 GB in 4 files, about 10 MB for 20,000 files of 6 kB (two test images). To allow it, the
-allocator, the key check and probably the space accounting and repair would change, and older versions would call the second copy an error, so it
-needs a new format version. A fix of the bug above would not bring it. To ask upstream one day, only on the owner's word.
+That a device holds at most one copy of anything is a rule of the design (bda6a9e30, the handbook), not part of this entry.
 
 ## E17
 

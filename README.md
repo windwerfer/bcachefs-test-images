@@ -73,7 +73,7 @@ The engines, all the caller's:
 
 - `--bcachefs-bin`: the caller's own `bcachefs` (its pin, its patches). It formats every row except the
   writer rows and runs every self-check.
-- `--writer-bin`: for the writer rows (lz4, gzip), which pure upstream panics on writing.
+- `--writer-bin`: for the writer rows (lz4, gzip), which need a small fix for writing offline.
   `writer/build-writer.sh --url URL --sha SHA --src DIR --target-dir DIR [--toolchain T]` clones URL at
   SHA into DIR, applies `writer/writer-fix.patch` once, builds it and prints the binary's path.
 - `--fixture-bin`: `bc-fixture` (`fixture/`), which adds the subvolumes and snapshots of the fixture rows
