@@ -22,8 +22,7 @@ Rules for anyone, human or agent, changing this repository. The README says what
    committed manifest changes in the same commit, with the reason in the message. Never edit a manifest
    by hand: regenerate it with `bti gen ROW DIR`.
 7. **Images, not expectations.** This repository describes what an image *is*. What a reader must do
-   with it (exit codes, messages, golden outputs) belongs to each consumer. The one exception is
-   [docs/engine-findings.md](docs/engine-findings.md), engine bugs all ports share: a port changes only its own status.
+   with it (exit codes, messages, golden outputs) belongs to each consumer.
 
 ## Before committing
 
@@ -49,7 +48,6 @@ tests/              unit tests (stand-ins only: no format, no device)
 docs/format.md      manifest schema v1, ops.txt, variants.tsv, bti build's output, index.json, partitions.json,
                     damaged.tsv, bti pack
 docs/rows.md        every row and profile (generated)
-docs/engine-findings.md   engine bugs the ports share, with each port's status
 ```
 
 `fixture/build.sh` writes `fixture/bcachefs-tools` (a link) and `fixture/Cargo.lock` (seeded from the
