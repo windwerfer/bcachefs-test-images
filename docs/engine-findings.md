@@ -15,7 +15,7 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 |---|---|---|---|---|---|
 | [E1](#e1) | journal replay freed at another layout than allocated | ready | fixed (0004) | fixed (0011, 2026-12-22) | fixed (0003) |
 | [E2](#e2) | superblock repair panics on a section that does not fit | ready | fixed (0005) | fixed (0012, 2026-12-22) | fixed (0004) |
-| [E3](#e3) | damaged keys are dropped and the read still succeeds | ready, in the reader | fixed (`bcw`, 2026-12-23) | detected in the reader, not shown to the user yet (2026-12-23) | not checked |
+| [E3](#e3) | damaged keys are dropped and the read still succeeds | ready, in the reader | fixed (`bcw`, 2026-12-23) | detected in the reader, damaged files are refused (2026-12-24); no list for the user yet | not checked |
 | [E4](#e4) | `first_bucket` past `nbuckets` is accepted | ready | fixed (0006) | fixed (0013, 2026-12-22) | not checked |
 | [E5](#e5) | a dropped journal key with a btree id above 63 panics | ready | fixed (0007) | fixed (0014, 2026-12-22) | not checked |
 | [E6](#e6) | panic in `journal/validate.rs:318` | ready | fixed (0008) | fixed (0015, 2026-12-22) | not checked |
@@ -23,12 +23,13 @@ the same code. For winbcachefs, androidbcachefs and macosbcachefs; all at upstre
 | [E8](#e8) | a damaged btree root panics, or its btree is lost in silence | ready | fixed (0007, 0010 to 0012) | fixed (0014, 0017 to 0019, 2026-12-22) | not checked |
 | [E9](#e9) | a damaged child pointer keeps the reader busy for ever, or panics | ready | fixed (0013, 2026-12-23) | fixed (0020, 2026-12-23) | not checked |
 | [E10](#e10) | a btree root relabelled as an unused btree id panics | none | not affected (`bcw`, 2026-12-23): opens with `norecovery` | not affected any more (2026-12-23): opens with `norecovery`, and says damaged | not checked |
-| [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not affected (`bcw`, 2026-12-23): noticed by the reader | affected (2026-12-22) | not checked |
+| [E11](#e11) | a btree root relabelled as another btree is lost in silence | none | not affected (`bcw`, 2026-12-23): noticed by the reader | noticed by the reader (2026-12-24) for the four btrees that are never empty; a lost extents root by each file's sector count | not checked |
 | [E12](#e12) | a damaged freespace node: the open never ends, at full load | none | not checked | not affected any more (2026-12-23): opens with `norecovery` | not checked |
 | [E13](#e13) | a journal bucket that cannot be read: the open waits for ever | none | not checked | ends (2026-12-23): opens with `norecovery`; the answers can be an older state, and the reader knows that a read failed | not checked |
 | [E14](#e14) | an accounting node that cannot be read: the open sometimes waits for ever | none | not checked | affected (2026-12-23) | not checked |
 | [E15](#e15) | a half-written newest journal entry: the engine drops older ones it needs, and refuses the disk | ready | affected (its manager's note, 2026-12-23) | fixed (0021, 2026-12-23) | not checked |
 | [E16](#e16) | two copies of the index, or of the data, on one disk: "no space" on an empty disk | none | not affected (2026-12-23): it only reads | not checked | not checked |
+| [E17](#e17) | an old inode is given with success, on a disk not shut down that has a snapshot | in the reader | not checked | fixed in the reader (2026-12-24) | not checked |
 
 Patch numbers are those of each port's own `patches/`. Found by winbcachefs unless an entry says otherwise.
 
@@ -241,3 +242,17 @@ one disk the index always has one copy, and one flipped bit in it puts every fil
 default. The index is small: about 1 MB for 1 GB in 4 files, about 10 MB for 20,000 files of 6 kB (two test images). To allow it, the
 allocator, the key check and probably the space accounting and repair would change, and older versions would call the second copy an error, so it
 needs a new format version. A fix of the bug above would not bring it. To ask upstream one day, only on the owner's word.
+
+## E17
+
+On a disk that was not shut down and has a snapshot, `inode::find_by_inum` can give an inode as it was before: wrong size, dates and link
+count, with success and no message. Found by androidbcachefs, 2026-12-24.
+
+- **See it:** an unclean image whose journal is not replayed (`norecovery`), with a file cut to 1 MiB before a snapshot was taken: it came out
+  whole, in its old size.
+- **Why** (read in the code): the lookup goes through the key cache. Its fill (`btree/key_cache/fill.rs`, `btree_key_cache_fill`) clears
+  `WITH_JOURNAL` and looks in the journal only for a key at the exact position, snapshot included. A newer key of the snapshot above, which a
+  normal lookup would find, is missed as long as the journal is not replayed.
+- **Avoid it in a reader:** look the inode up without the cache: `subvolume::lookup` for the snapshot, then `inode::find_by_inum_snapshot`
+  with empty flags (androidbcachefs `tools/fs-read/src/trust.rs`, `find_inode`). No fix in the engine.
+- **Not looked at:** other cached lookups in the engine, opens that replay the journal, whether upstream's newer branches differ.
