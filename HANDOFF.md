@@ -19,8 +19,8 @@ Branch `trust-rows`, from 2807d7e. For macosbcachefs.
 1. Unit tests and `./bti check-manifests`: pass. The ops' parser compiled alone with `rustc --test`: 9 tests pass.
 2. `inodenode.py` on an image of `trust`'s tree as formatted by bcachefs 1.40.2, without the fixture's ops: one byte
    differs, and `bcachefs list -b inodes` reports the node's checksum and shows the mode 0754.
-3. **Not run yet: the fixture is not compiled**, so no row of the profile was built:
-   `fixture/build.sh --tools DIR --target-dir DIR --test ORACLE`, then `./bti build --profile trust`.
+3. In macosbcachefs' `scripts/images/bundle.sh small --export` (Linux, 2026-12-25): the fixture is compiled, its own tests pass,
+   all rows of the profile are built, and that project's reader gives the expected answers on them.
 
 ## S5 (symlinks, partitions, a dangling dirent), 2026-12-22
 
