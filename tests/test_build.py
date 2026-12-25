@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,7 +16,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from support import ROOT, sb_bytes
+from support import NODE_AT, ROOT, node_bytes, node_texts, sb_bytes
 from bti import build, cli, manifest, pack, rows, superblock
 
 
@@ -109,13 +110,18 @@ KEYS = {
     "extents": "u64s 9 type extent 4096:8:U32_MAX : compress zstd csum chacha20_poly1305 compress lz4 compress gzip",
     "subvolumes": "\n".join(["creation_parent 1 fs_parent 1 ro snapshot live",
                              "creation_parent 1 fs_parent 1 snapshot live",
-                             "creation_parent 3 fs_parent 2 ro snapshot live"]),
+                             "creation_parent 3 fs_parent 2 ro snapshot live", "deleted"]),
     "snapshots": " subvol 2 tree 2 depth 0 \n subvol 1 tree 1 depth 80 skiplist 1 2 3",
-    "dirents": "u64s 7 type dirent 4096:2:U32_MAX : d0 -> 6 type dir",
+    "dirents": "u64s 7 type dirent 4096:2:U32_MAX : d0 -> 6 type dir\n: block -> 7 type blk",
 }
 if os.path.basename(me) == "fixture":
+    if "--crash" in args:
+        with open(args[-2], "r+b") as f, open(me + ".unclean", "rb") as sb:
+            f.write(sb.read())
     sys.exit(conf.get("fixture", 0))
-if args[0] == "version":
+if " ".join(args[:-1]) in conf.get("texts", {}):
+    print(conf["texts"][" ".join(args[:-1])], end="")
+elif args[0] == "version":
     print("9.9-stand-in")
 elif args[0] == "format":
     sb = open(me + ".sb", "rb").read()
@@ -148,6 +154,8 @@ class Engines:
             os.chmod(path, 0o755)
             with open(path + ".sb", "wb") as f:
                 f.write(sb_bytes())
+            shutil.copyfile(path + ".sb", path + ".unclean")
+            superblock.clear_clean(path + ".unclean")
             setattr(self, name, path)
 
     def conf(self, name, **conf):
@@ -440,6 +448,51 @@ class Build(unittest.TestCase):
         self.assertEqual(run("pack", "--out", path, "--from", self.out, "--row", "damaged-dirent")[0], 0)
         with open(os.path.join(path, "damaged-dirent.damaged.tsv")) as f:
             self.assertEqual(f.read(), text)
+
+    def test_rows_of_several_ops_and_one_without_a_shutdown(self):
+        code, out, _ = self.build("--row", "wrong-entries", "--row", "cut-off", "--row", "cut-off-clean")
+        self.assertEqual(code, 0, out)
+        index = self.index()["rows"]
+        self.assertEqual(index["trust"]["status"], "built")
+        self.assertIn("; cut-off inserted /cut/finished.bin 4096 8192, no shutdown", index["cut-off"]["change"])
+        for row, options, clean in (("wrong-entries", ["--damage"], 1), ("cut-off", ["--damage", "--crash"], 0),
+                                    ("cut-off-clean", ["--damage"], 1)):
+            img, ops = [os.path.join(self.out, row, n) for n in (row + ".img", "ops.txt")]
+            self.assertIn(["fixture"] + options + [img, ops, ""], self.e.calls("fixture"))
+            self.assertEqual(superblock.fields(img)["clean"], clean)
+            with open(ops) as f:
+                self.assertEqual(f.read(), rows.DAMAGED[row][1] + "\n")
+
+    def test_a_crash_that_left_a_clean_image_fails(self):
+        shutil.copyfile(self.e.fixture + ".sb", self.e.fixture + ".unclean")
+        code, out, _ = self.build("--row", "cut-off")
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"(?m)^cut-off +FAIL: Failed: the clean bit of .* is not what the row wants")
+
+    def test_a_node_row(self):
+        self.e.conf("bcachefs", texts=dict(node_texts(), **{"list -b dirents":
+                    node_texts()["list -b dirents"] + "u64s 7 type dirent 4096:9:U32_MAX : block -> 7 type blk\n"}))
+        with open(self.e.bcachefs + ".sb", "wb") as f:
+            f.write(sb_bytes().ljust(NODE_AT, b"\0") + node_bytes())
+        code, out, _ = self.build("--row", "damaged-inodes")
+        self.assertEqual(code, 0, out)
+        e = self.index()["rows"]["damaged-inodes"]
+        self.assertEqual((e["base"], e["kind"], e["change"], e["ops"]), (
+            "trust", "damaged", "a bit of the btree node with the inode of /many/d07", None))
+        with open(os.path.join(self.out, e["damaged"])) as f:
+            self.assertEqual(f.read(), "# path\tstate (bytes as \\xHH)\nmany/d07\tdamaged\n"
+                                       "many/d07/f\\x20x\tsame-node\nmany/d07/f00.txt\tsame-node\n")
+        images = []
+        for row in ("trust", "damaged-inodes"):
+            with open(os.path.join(self.out, row, row + ".img"), "rb") as f:
+                images.append(f.read())
+        self.assertEqual(images[1], images[0].replace(node_bytes(), node_bytes(0o40754)))
+        # reused only with its description
+        for there, status in ((True, "reused"), (False, "built")):
+            if not there:
+                os.remove(os.path.join(self.out, e["damaged"]))
+            self.assertEqual(self.build("--row", "damaged-inodes", "--reuse")[0], 0)
+            self.assertEqual(self.index()["rows"]["damaged-inodes"]["status"], status)
 
     def test_what_build_refuses(self):
         for argv, want in ((["--row", "names"], None),

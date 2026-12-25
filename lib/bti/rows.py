@@ -4,7 +4,7 @@
 The image half of winbcachefs's corpus.py ROWS, DEVICE_ROWS, REFUSALS and DAMAGED (bd3971c). What
 stays there: whether export must succeed, casefold aliases, every expected exit code and message.
 ANDROID_ROWS are another consumer's: the trees, format options, UUID and labels of its own image script.
-NEXT_ROWS, NEXT_DAMAGED and PARTITIONS were made here, for both.
+NEXT_ROWS, NEXT_DAMAGED and PARTITIONS were made here, for both; the TRUST rows for macosbcachefs.
 Python data, no TOML: any Python 3.9+.
 """
 
@@ -103,7 +103,11 @@ NEXT_ROWS = {
     "symlinks": android("symlinks", "abfs-links"),
     "smoke-mixed": android("smoke-mixed", "abfs-smoke-mixed"),  # the base of damaged-dirent, and healthy
 }
-ROWS = {**WINDI_ROWS, **ANDROID_ROWS, **NEXT_ROWS}
+# Links, special files, renamed and deleted subvolumes; its nodes are small, so that the inodes fill several.
+# Healthy, and the base of TRUST_DAMAGED and INODE_NODES.
+TRUST_KEYS = [("dirents", rb": block -> \d+ type blk\b"), ("subvolumes", rb"\bdeleted\b")]
+TRUST_ROWS = {"trust": R("trust", ["--btree_node_size=64k"], fixture="trust", btree_keys=TRUST_KEYS)}
+ROWS = {**WINDI_ROWS, **ANDROID_ROWS, **NEXT_ROWS, **TRUST_ROWS}
 
 # winbcachefs's rows on real partitions (its realdev.py): never images; only their trees are made here.
 # Their device-only fields (members, partitions) stay with the consumer.
@@ -142,7 +146,7 @@ REFUSALS = {
 }
 
 # Damaged rows: a copy of the base row's image, broken by `FIXTURE --damage IMG OPS` with the ops file
-# holding the one line @ops. (base, ops)
+# holding @ops, one line but in TRUST_DAMAGED. (base, ops)
 WINDI_DAMAGED = {
     "dangling-subvol": ("snapshots", "dangling-subvol /keep/ghost 999"),
     "subvol-loop": ("snapshots", "subvol-loop /vol/x/back"),
@@ -152,7 +156,33 @@ NEXT_DAMAGED = {
     # described by OUT/ROW/damaged.tsv, see damaged_text()
     "damaged-dirent": ("smoke-mixed", "dangling-dirent /mixed/ghost 999999"),
 }
-DAMAGED = {**WINDI_DAMAGED, **NEXT_DAMAGED}
+# Several ops each. All keys and checksums are the engine's: only what they say does not agree.
+CUT_OFF = """\
+cut-off truncate /cut/truncated.bin 5000
+cut-off insert /cut/inserted.bin 4096 8192
+cut-off collapse /cut/collapsed.bin 4096 4096
+cut-off inserted /cut/finished.bin 4096 8192"""
+TRUST_DAMAGED = {
+    "wrong-entries": ("trust", """\
+wrong-entry /names/to-file /names/good.txt
+wrong-entry /names/to-folder /names/folder
+wrong-entry /names/to-subvolume /vols/a
+entry-type /kinds/file-as-folder d
+entry-type /kinds/file-as-link l
+entry-type /kinds/folder-as-file f
+entry-type /kinds/link-as-file f
+drop-entry /links/b/lost
+drop-data /text/gone
+inode-size /text/longer 16"""),
+    "cut-off": ("trust", CUT_OFF),
+    "cut-off-clean": ("trust", CUT_OFF),
+}
+DAMAGED = {**WINDI_DAMAGED, **NEXT_DAMAGED, **TRUST_DAMAGED}
+CRASHED = ("cut-off",)  # the fixture ends without shutting the filesystem down (--crash)
+
+# Rows with one bit changed in the btree node that holds the inode of a directory (inodenode.py), described by
+# OUT/ROW/damaged.tsv. (base, the directory)
+INODE_NODES = {"damaged-inodes": ("trust", b"many/d07")}
 
 # Partition rows: a disk image with a partition table (partition.py), a stub first partition and the base
 # row's image as the second. (base, table)
@@ -185,13 +215,15 @@ PROFILES = {
     "snapshots": (("snapshots", "snapshots-deep") + tuple(WINDI_DAMAGED),
                   "subvolumes, snapshots, damaged subvolumes"),
     "refusals": (tuple(REFUSALS), "superblocks a reader must refuse (or read, future-minor-ok)"),
+    "trust": (tuple(TRUST_ROWS) + tuple(TRUST_DAMAGED) + tuple(INODE_NODES),
+              "macosbcachefs: entries, inodes and data that do not agree, and healthy links and subvolumes"),
     "device-trees": (tuple(DEVICE_ROWS), "trees for real partitions (gen only)"),
 }
 
 
 def names():
     """Every row name: image rows, device rows, refusal, damaged and partition rows (one namespace)."""
-    return list(ROWS) + list(DEVICE_ROWS) + list(REFUSALS) + list(DAMAGED) + list(PARTITIONS)
+    return list(ROWS) + list(DEVICE_ROWS) + list(REFUSALS) + list(DAMAGED) + list(PARTITIONS) + list(INODE_NODES)
 
 
 def tree_of(row):
@@ -206,7 +238,7 @@ def generate(row, d):
 
 def base_of(name):
     """The image row that a refusal, damaged or partition row is made from; None for an image row."""
-    for table in (REFUSALS, DAMAGED, PARTITIONS):
+    for table in (REFUSALS, DAMAGED, PARTITIONS, INODE_NODES):
         if name in table:
             return table[name][0]
     return None
@@ -265,12 +297,22 @@ def damaged_text(name, m):
     return DAMAGED_HEADER + "".join("%s\t%s\n" % (manifest.esc(p), states[p]) for p in sorted(states))
 
 
+def node_text(name, there):
+    """damaged.tsv of @name, a row of INODE_NODES: its directory, and the other paths whose inodes are in the
+    same node, @there."""
+    states = dict.fromkeys(there, "same-node")
+    states[INODE_NODES[name][1]] = "damaged"
+    return DAMAGED_HEADER + "".join("%s\t%s\n" % (manifest.esc(p), states[p]) for p in sorted(states))
+
+
 def change_of(name):
     """(kind, what is done to the base's image) of refusal, damaged or partition row @name."""
     if name in REFUSALS:
         return "refusal", refusal_change_text(name)
     if name in DAMAGED:
-        return "damaged", DAMAGED[name][1]
+        return "damaged", DAMAGED[name][1].replace("\n", "; ") + (", no shutdown" if name in CRASHED else "")
+    if name in INODE_NODES:
+        return "damaged", "a bit of the btree node with the inode of /%s" % manifest.esc(INODE_NODES[name][1])
     return "partition", "partition 2 of a disk with a table of type %s" % PARTITIONS[name][1]
 
 

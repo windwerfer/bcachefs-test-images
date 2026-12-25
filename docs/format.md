@@ -153,12 +153,17 @@ image:
 | `subvol PATH` | a new, empty subvolume |
 | `mkdir PATH` | a directory, mode 0755 |
 | `touch PATH MODE MTIME_NS` | an empty file, octal MODE, mtime in nanoseconds |
-| `rename SRC DST` | a file renamed over a file, in one subvolume |
+| `rename SRC DST` | in one subvolume: a file renamed over a file, or a directory or a subvolume to a new name |
 | `unlink PATH` | a file or an empty directory removed |
+| `link SRC DST` | another name, DST, for the file SRC, in one subvolume; its inode remembers the newest |
+| `mknod PATH KIND MODE MTIME_NS` | a special file; KIND: `p` pipe, `s` socket, `c:MAJOR:MINOR` or `b:MAJOR:MINOR` device |
+| `delete-subvol PATH` | the subvolume whose root is PATH deleted; its snapshots stay |
 | `snapshot SRC DST [ro]` | a snapshot of the subvolume whose root is SRC; `ro`: read-only |
 
-A damaged row's ops file holds the one line of `DAMAGED` in `lib/bti/rows.py`. It is applied with
-`bc-fixture --damage IMG OPS`, which also takes the ops that break an image:
+A damaged row's ops file holds the lines of `DAMAGED` in `lib/bti/rows.py`. It is applied with
+`bc-fixture --damage IMG OPS`, which also takes the ops that break an image. The engine writes what they
+change, with valid checksums. With `--crash` too, the fixture ends without a shutdown, all it did being in the
+journal on disk: the image is unclean.
 
 | Op | Meaning |
 |---|---|
@@ -166,6 +171,18 @@ A damaged row's ops file holds the one line of `DAMAGED` in `lib/bti/rows.py`. I
 | `dangling-dirent PATH INUM` | a regular file's dirent at PATH to inode INUM (4097 or more), which does not exist in any snapshot; refused when it does |
 | `subvol-loop PATH` | a subvolume dirent at PATH, in a subvolume other than the first, to the first: a loop |
 | `drop-subvol PATH` | the subvolume key of the subvolume whose root is PATH deleted, its dirent left |
+| `wrong-entry PATH TARGET` | a new dirent at PATH to the inode, or the subvolume, that TARGET is; the inode is left as it is and names TARGET as its place |
+| `entry-type PATH TYPE` | the dirent at PATH says another type than its inode: `f` file, `d` directory, `l` symlink |
+| `drop-entry PATH` | the dirent at PATH deleted; the inode is left as it is |
+| `drop-data PATH` | every extent of a file or symlink deleted, its size kept |
+| `inode-size PATH SIZE` | the size in the inode of a file or symlink changed, its extents kept |
+| `cut-off truncate PATH SIZE` | the key in `logged_ops` with which a truncate of PATH to SIZE begins; nothing of the truncate itself |
+| `cut-off insert PATH OFFSET LENGTH` | the same for LENGTH bytes to be inserted at OFFSET (multiples of 4096) |
+| `cut-off collapse PATH OFFSET LENGTH` | the same for LENGTH bytes to be taken out at OFFSET |
+| `cut-off inserted PATH OFFSET LENGTH` | the key of an insert in its last state: only the key is left to be deleted |
+
+A later open for writing finishes what a `cut-off` key says and deletes the key: these ops belong into the last
+run of the fixture on an image.
 
 ## `bti mutate IMG OUTDIR`
 
@@ -194,12 +211,12 @@ OUT/index.json                       what was built, by what (below)
 OUT/ROW/ROW.img                      one image file; ROW-0.img ROW-1.img ... for a row of several devices
 OUT/ROW/manifest.tsv                 rows with a tree: its v1 manifest (equal to manifests/TREE.tsv, or to its sha256)
                                      (a partition row: its base's, the tree in its bcachefs partition)
-OUT/ROW/ops.txt                      fixture rows: their ops; damaged rows: the one --damage line
+OUT/ROW/ops.txt                      fixture rows: their ops; damaged rows: their --damage ops
 OUT/ROW/ROW.abfs.manifest            rows with a tree the abfs projection can carry
 OUT/ROW/passphrase                   locked rows, and refusal rows made from one: the row's passphrase and `\n`
 OUT/ROW/ROW-clear-key.img            clear_key rows: the image before set-passphrase; opens without a passphrase
 OUT/ROW/partitions.json              partition rows: the table, and what each partition holds (below)
-OUT/ROW/damaged.tsv                  damaged-dirent: what is damaged in its directory, and what is not (below)
+OUT/ROW/damaged.tsv                  damaged-dirent, damaged-inodes: what is damaged, and what is not (below)
 OUT/ROW/tree/                        only with --keep-tree
 ```
 
@@ -211,7 +228,7 @@ not be used together where a UUID has to be unique. A kept `tree/` has no `lost+
 These are winbcachefs's `corpus.py` paths (`WORK/ROW/ROW.img`, `WORK/ROW/manifest.tsv`), so its check half
 can take `OUT` as its `WORK`. A refusal or damaged row is `OUT/NAME/NAME.img`: a copy of its base row's
 image, changed (refusal: the superblock, every copy's checksum made again; damaged: `bc-fixture --damage
-IMG OUT/NAME/ops.txt`). It has no manifest of its own; its base row's is `OUT/BASE/manifest.tsv`. A partition
+[--crash] IMG OUT/NAME/ops.txt`, or for `damaged-inodes` one bit in a btree node of the inodes). It has no manifest of its own; its base row's is `OUT/BASE/manifest.tsv`. A partition
 row is `OUT/NAME/NAME.img` too, made from its base row's image without any engine.
 
 A locked row is formatted with its key in the clear (`--encrypted --no_passphrase`) and then locked with
@@ -247,7 +264,7 @@ The types are Microsoft basic data (`ebd0a0a2-...`) and Linux filesystem data (`
 
 ### `damaged.tsv`
 
-The one directory that `damaged-dirent` damages. A header line, then `PATH\tSTATE` lines, PATH escaped and
+Of `damaged-dirent`: the one directory that `damaged-dirent` damages. A header line, then `PATH\tSTATE` lines, PATH escaped and
 sorted as in a v1 manifest and relative to the root:
 
 ```
@@ -261,6 +278,10 @@ mixed/ghost\tdamaged
 entry of that directory. What lies deeper, and the rest of the image, is as `OUT/BASE/manifest.tsv` has it.
 Whether a reader must show the healthy entries or may refuse the directory is its consumer's to say. Where the
 damaged entry comes in the directory's on-disk order differs between builds (names are hashed with a random seed).
+
+Of `damaged-inodes`: every path whose inode is in the btree node that was changed. `damaged` is the directory
+whose mode has one bit less there (0754 for 0755); `same-node` is every other one, whose inode is as it was. The
+node's checksum is wrong, so a reader cannot verify any of them. All else is as `OUT/BASE/manifest.tsv` has it.
 
 ### `index.json`
 

@@ -12,7 +12,7 @@ Output, for each row: OUT/ROW/ROW.img (ROW-0.img ROW-1.img ... for several devic
 (rows with a tree), OUT/ROW/ROW.abfs.manifest (those the projection can carry), OUT/ROW/ops.txt (fixture and
 damaged rows), OUT/ROW/passphrase (locked rows and their refusal copies), OUT/ROW/ROW-clear-key.img
 (clear_key rows: the image before set-passphrase), OUT/ROW/partitions.json (partition rows),
-OUT/ROW/damaged.tsv (rows.NEXT_DAMAGED), OUT/ROW/tree/ (with keep_tree). Then OUT/index.json.
+OUT/ROW/damaged.tsv (rows.NEXT_DAMAGED, rows.INODE_NODES), OUT/ROW/tree/ (with keep_tree). Then OUT/index.json.
 """
 
 import hashlib
@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from . import manifest, partition, rows, superblock
+from . import inodenode, manifest, partition, rows, superblock
 
 PASSPHRASE = rows.PASSPHRASE
 IMAGE_SIZE = 64 << 20
@@ -174,12 +174,29 @@ def make_refusal(name, d, base_img):
 
 
 def make_damaged(name, d, base_img, fixture):
-    """A copy of the base row's image, broken by `FIXTURE --damage IMG d/ops.txt`, the row's one ops line."""
+    """A copy of the base row's image, broken by `FIXTURE --damage IMG d/ops.txt`, the row's ops."""
     img, ops = images_of(name, d)[0], os.path.join(d, "ops.txt")
     shutil.copyfile(base_img, img)
     with open(ops, "w", newline="\n") as f:
         f.write(rows.DAMAGED[name][1] + "\n")
-    checked([fixture, "--damage", img, ops])
+    checked([fixture, "--damage"] + (["--crash"] if name in rows.CRASHED else []) + [img, ops])
+    if superblock.fields(img)["clean"] != (name not in rows.CRASHED):
+        raise Failed("the clean bit of %s is not what the row wants" % img)
+    return [img]
+
+
+def make_inode_node(name, d, base_img, bcachefs):
+    """A copy of the base row's image with one bit changed in a node of the inodes, and d/damaged.tsv."""
+    img, described, directory = images_of(name, d)[0], os.path.join(d, DAMAGED), rows.INODE_NODES[name][1]
+    if os.path.exists(described):  # an earlier build's, as in make_partition()
+        os.remove(described)
+    texts = [checked([bcachefs, "list", "-b"] + what + [base_img]) for what in (
+        ["dirents"], ["inodes"], ["inodes", "-m", "nodes"])] + [checked([bcachefs, "show-super", base_img])]
+    start, length, seed, there = inodenode.find(directory, *texts)
+    shutil.copyfile(base_img, img)
+    inodenode.damage(img, start, length, seed)
+    with open(described, "w", newline="\n") as f:
+        f.write(rows.node_text(name, there))
     return [img]
 
 
@@ -398,7 +415,8 @@ def build(out, profiles=(), names=(), bcachefs=None, writer=None, fixture=None, 
             imgs = images_of(row, d)
             clear = clear_key_of(row, d)
             # a row made from another is reused only with that one reused
-            also = [clear] if clear else [os.path.join(d, PARTITIONS)] if row in rows.PARTITIONS else []
+            also = [clear] if clear else [os.path.join(d, PARTITIONS)] if row in rows.PARTITIONS else \
+                [os.path.join(d, DAMAGED)] if row in rows.INODE_NODES else []
             there = all(map(os.path.exists, imgs + also))
             take = reuse and there and not (base and base in fresh)
             if base:
@@ -407,6 +425,8 @@ def build(out, profiles=(), names=(), bcachefs=None, writer=None, fixture=None, 
                     make_refusal(row, d, base_img)
                 elif not take and row in rows.PARTITIONS:
                     make_partition(row, d, base_img)
+                elif not take and row in rows.INODE_NODES:
+                    make_inode_node(row, d, base_img, engines["bcachefs"])
                 elif not take:
                     make_damaged(row, d, base_img, engines["fixture"])
                 if row in rows.NEXT_DAMAGED:

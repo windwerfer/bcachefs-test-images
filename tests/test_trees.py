@@ -67,6 +67,37 @@ class Model(unittest.TestCase):
             with self.subTest(ops=ops), self.assertRaisesRegex(trees.ModelError, why):
                 self.model(*ops)
 
+    def test_a_link_is_the_same_file(self):
+        m = self.model("link /a /d/second", "unlink /a", "link /d/second /third", "rename /third /fourth")
+        self.assertEqual({p: e for p, e in m.items() if e["sha256"] == f(b"A")["sha256"]},
+                         {b"d/second": f(b"A"), b"fourth": f(b"A")})
+
+    def test_special_files(self):
+        m = self.model("mknod /pipe p 640 1500000000", "mknod /disk b:7:300 0660 2000000000")
+        self.assertEqual(m[b"pipe"], {"kind": "p", "perm": 0o640, "size": 0, "mtime": "1.500000000", "sha256": "-",
+                                      "target": None})
+        self.assertEqual((m[b"disk"]["kind"], m[b"disk"]["perm"]), ("b", 0o660))
+
+    def test_renamed_directories_and_subvolumes(self):
+        m = self.model("rename /d /e", "subvol /v", "mkdir /v/x", "rename /v /e/w")
+        self.assertEqual(m[b"e"], self.TREE[b"d"])
+        self.assertEqual(m[b"e/new"], self.TREE[b"d/new"])
+        self.assertIn(b"e/w/x", m)
+        self.assertFalse({b"d", b"d/new", b"v", b"v/x"} & set(m))
+
+    def test_a_deleted_subvolume_leaves_its_snapshots(self):
+        m = self.model("subvol /v", "mkdir /v/x", "snapshot /v /s", "delete-subvol /v")
+        self.assertIn(b"s/x", m)
+        self.assertFalse([p for p in m if p.startswith(b"v")])
+
+    def test_what_links_and_subvolumes_refuse(self):
+        for ops, why in ((("link /d /e",), "not a file"), (("link /none /e",), "not a file"),
+                         (("link /a /b",), "exists"), (("delete-subvol /d",), "not a subvolume's root"),
+                         (("subvol /v", "link /a /v/a"), "in another subvolume"),
+                         (("rename /d /d/e",), "not a file over a file")):
+            with self.subTest(ops=ops), self.assertRaisesRegex(trees.ModelError, why):
+                self.model(*ops)
+
     def test_the_rows_hold_what_their_ops_promise(self):
         with tempfile.TemporaryDirectory() as d:
             _, m = rows.generate("snapshots", d)
@@ -79,7 +110,8 @@ class Model(unittest.TestCase):
 
 
 # the fixture's ops (winbcachefs crates/bcw-fixture/src/ops.rs; bc-fixture in S2): verb -> argument counts
-FIXTURE_ARITY = {"subvol": (1,), "mkdir": (1,), "unlink": (1,), "rename": (2,), "touch": (3,), "snapshot": (2, 3)}
+FIXTURE_ARITY = {"subvol": (1,), "mkdir": (1,), "unlink": (1,), "rename": (2,), "touch": (3,), "snapshot": (2, 3),
+                 "link": (2,), "mknod": (4,), "delete-subvol": (1,)}
 
 
 class OpsFile(unittest.TestCase):
@@ -94,7 +126,7 @@ class OpsFile(unittest.TestCase):
             for words in self.ops(row):
                 with self.subTest(row=row, op=words):
                     self.assertIn(len(words) - 1, FIXTURE_ARITY[words[0]])
-                    paths = words[1:2] if words[0] == "touch" else [w for w in words[1:] if w != "ro"]
+                    paths = words[1:2] if words[0] in ("touch", "mknod") else [w for w in words[1:] if w != "ro"]
                     self.assertTrue(all(w.startswith("/") for w in paths))
                     self.assertTrue(all(c.isprintable() and not c.isspace() for w in words for c in w))
                     if words[0] == "snapshot" and len(words) == 4:
@@ -135,6 +167,23 @@ class Gen(unittest.TestCase):
     def test_the_manifest_half_is_manifest_py_s(self):
         for name in ("esc", "unesc", "kind_of", "manifest", "read_manifest", "write_manifest"):
             self.assertIs(getattr(trees, name), getattr(manifest, name))
+
+
+class Trust(unittest.TestCase):
+    def test_no_two_files_are_the_same_but_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, m = rows.generate("trust", d)
+        same = {}
+        for p, e in m.items():
+            if e["kind"] == "f" and e["size"]:
+                same.setdefault(e["sha256"], set()).add(p)
+        self.assertEqual(sorted(sorted(v) for v in same.values() if len(v) > 1), [
+            [b"links/a/early-renamed", b"links/b/late"], [b"links/a/first", b"links/b/second"],
+            [b"links/a/lost", b"links/b/lost"], [b"links/a/moved", b"links/a/moved-too"],
+            [b"links/a/one", b"links/b/two", b"links/three"]])
+        self.assertEqual({e["kind"] for e in m.values()}, set("dflpscb"))
+        self.assertEqual(sorted(p for p in m if p.count(b"/") == 1 and p[:5] in (b"vols/", b"snaps")), [
+            b"snaps/of-a", b"snaps/of-gone", b"vols/a", b"vols/renamed"])
 
 
 class Symlinks(unittest.TestCase):

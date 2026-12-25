@@ -36,6 +36,7 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 | `usb-stick` | usb-stick | `usb-stick` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-usb-stick` | 1 | size=256MiB | bcachefs |
 | `symlinks` | symlinks | `symlinks` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-links` | 1 |  | bcachefs |
 | `smoke-mixed` | smoke-mixed | `smoke-mixed` | `--uuid=8a3c1e52-6b0d-4c3f-9f1e-0123456789ab` `--fs_label=abfs-smoke-mixed` | 1 |  | bcachefs |
+| `trust` | trust | `trust` | `--btree_node_size=64k` | 1 | fixture=trust, self-checks=2 | bcachefs, fixture |
 
 ## Device rows (their trees only: `bti gen`)
 
@@ -73,6 +74,9 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 | `subvol-loop` | `snapshots` | `subvol-loop /vol/x/back` | bcachefs, fixture |
 | `drop-subvol` | `snapshots` | `drop-subvol /snaps/s2` | bcachefs, fixture |
 | `damaged-dirent` | `smoke-mixed` | `dangling-dirent /mixed/ghost 999999` | bcachefs, fixture |
+| `wrong-entries` | `trust` | `wrong-entry /names/to-file /names/good.txt`<br>`wrong-entry /names/to-folder /names/folder`<br>`wrong-entry /names/to-subvolume /vols/a`<br>`entry-type /kinds/file-as-folder d`<br>`entry-type /kinds/file-as-link l`<br>`entry-type /kinds/folder-as-file f`<br>`entry-type /kinds/link-as-file f`<br>`drop-entry /links/b/lost`<br>`drop-data /text/gone`<br>`inode-size /text/longer 16` | bcachefs, fixture |
+| `cut-off` | `trust` | `cut-off truncate /cut/truncated.bin 5000`<br>`cut-off insert /cut/inserted.bin 4096 8192`<br>`cut-off collapse /cut/collapsed.bin 4096 4096`<br>`cut-off inserted /cut/finished.bin 4096 8192`<br>and no shutdown (`--crash`) | bcachefs, fixture |
+| `cut-off-clean` | `trust` | `cut-off truncate /cut/truncated.bin 5000`<br>`cut-off insert /cut/inserted.bin 4096 8192`<br>`cut-off collapse /cut/collapsed.bin 4096 4096`<br>`cut-off inserted /cut/finished.bin 4096 8192` | bcachefs, fixture |
 
 ## Partition rows
 
@@ -80,6 +84,12 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 |---|---|---|---|---|
 | `partition-gpt` | `smoke` | gpt | 1: NTFS signature only, 2: the base's image | bcachefs |
 | `partition-mbr` | `smoke` | mbr | 1: exFAT signature only, 2: the base's image | bcachefs |
+
+## Node rows (one bit changed, no checksum made again)
+
+| Row | Base | The btree node with the inode of | Needs |
+|---|---|---|---|
+| `damaged-inodes` | `trust` | `/many/d07` | bcachefs, fixture |
 
 ## Profiles
 
@@ -95,4 +105,5 @@ is not given is BLOCKED (exit 3). Device rows are trees only (`bti gen`), never 
 | `compression` | `compress-lz4` `compress-gzip` `compress-zstd` | compressed extents |
 | `snapshots` | `snapshots` `snapshots-deep` `dangling-subvol` `subvol-loop` `drop-subvol` | subvolumes, snapshots, damaged subvolumes |
 | `refusals` | `future-minor-ok` `future-incompat` `future-major` `unknown-incompat` `unknown-incompat-hi` `clean-bit-cleared` `scrypt-huge` | superblocks a reader must refuse (or read, future-minor-ok) |
+| `trust` | `trust` `wrong-entries` `cut-off` `cut-off-clean` `damaged-inodes` | macosbcachefs: entries, inodes and data that do not agree, and healthy links and subvolumes |
 | `device-trees` | `dev-plain` `dev-zstd` `dev-lz4` `dev-crc32c` `dev-crc64` `dev-xxhash` `dev-replicas` `dev-replicas-small` `dev-ec` `dev-encrypted-nopass` `dev-encrypted` | trees for real partitions (gen only) |

@@ -14,7 +14,8 @@ Images are not committed. Each consumer builds them from these recipes with its 
 | S1 | trees, rows, profiles, manifest schema v1, `list`, `gen`, `check-manifests`, `mutate`, `manifest` | done |
 | S2 | `bti build` (format, lock, unclean kill, fixture, damage, self-checks, `index.json`), `bti pack`, the `bc-fixture` crate (`fixture/`), the writer (`writer/`) | done |
 | S4 | the Android rows, profiles `smoke` (the default) and `android`, the `abfs` manifest projection, `bti diff`, `bti matrix` | done |
-| S5 | the rows `symlinks`, `damaged-dirent` (from `smoke-mixed`), `partition-gpt` and `partition-mbr`, profile `android-next` | here |
+| S5 | the rows `symlinks`, `damaged-dirent` (from `smoke-mixed`), `partition-gpt` and `partition-mbr`, profile `android-next` | done |
+| S6 | the rows `trust`, `wrong-entries`, `cut-off`, `cut-off-clean`, `damaged-inodes`, profile `trust` | the fixture's new ops not compiled yet |
 
 ## The rules
 
@@ -123,6 +124,15 @@ no reader: each consumer leaves an `outcome.json`, and a manifest of what it rea
   takes a bare filesystem: `dd if=ROW.img of=fs.img bs=1M iflag=skip_bytes,count_bytes skip=OFFSET count=BYTES`.
 - `damaged-dirent` is `smoke-mixed` with one directory entry that leads to no inode; `damaged.tsv` lists it and the
   healthy entries beside it.
+
+### Entries, inodes and data that do not agree
+
+- `trust` is healthy: hard links (also with the remembered name removed, and renamed), a pipe, a socket, device
+  nodes, renamed and deleted subvolumes and snapshots of them. Its inodes are in several btree nodes.
+- `wrong-entries`: entries that lead to another file, directory or subvolume, entries of another type than their
+  inode, a lost name of a hard link, and symlinks without data or longer than their data.
+- `cut-off`, without a shutdown, and `cut-off-clean`, after one: files whose truncate, insert or collapse was begun.
+- `damaged-inodes`: one bit changed in a btree node of the inodes; `damaged.tsv` lists the paths in that node.
 
 ## Tests
 

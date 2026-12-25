@@ -134,6 +134,43 @@ class Damaged(unittest.TestCase):
                              ["a\\x20b/c\\x20\tdamaged", "a\\x20b/c\\xff\thealthy", "a\\x20b/d\thealthy"])
 
 
+class Trust(unittest.TestCase):
+    """The rows whose directories, inodes and data do not agree."""
+    def test_the_ops_name_what_is_in_the_base(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, m = rows.generate("trust", d)
+        for name, (base, ops) in rows.TRUST_DAMAGED.items():
+            self.assertEqual(base, "trust")
+            for verb, path, *rest in map(str.split, ops.splitlines()):
+                with self.subTest(row=name, op=verb):
+                    if verb == "cut-off":
+                        path, rest = rest[0], [path] + rest[1:]
+                    self.assertEqual(path[1:].encode() in m, verb != "wrong-entry")
+                    if verb == "wrong-entry":
+                        self.assertIn(rest[0][1:].encode(), m)
+                    if verb == "cut-off":
+                        self.assertGreater(m[path[1:].encode()]["size"], 4096 + 8192)
+                    if verb == "inode-size":
+                        self.assertGreater(int(rest[0]), m[path[1:].encode()]["size"])
+        for _, directory in rows.INODE_NODES.values():
+            self.assertEqual((m[directory]["kind"], m[directory]["perm"]), ("d", 0o755))
+
+    def test_needs(self):
+        for name in rows.profile_rows("trust"):
+            self.assertEqual(rows.needs(name), ["bcachefs", "fixture"])
+            self.assertIn(rows.base_of(name), (None, "trust"))
+
+    def test_what_is_changed(self):
+        self.assertEqual(set(rows.CRASHED) - set(rows.TRUST_DAMAGED), set())
+        self.assertEqual(rows.TRUST_DAMAGED["cut-off"], rows.TRUST_DAMAGED["cut-off-clean"])
+        kind, what = rows.change_of("cut-off-clean")
+        self.assertEqual((kind, what.count("; "), "no shutdown" in what), ("damaged", 3, False))
+
+    def test_a_node_s_paths(self):
+        self.assertEqual(rows.node_text("damaged-inodes", [b"many/d07/a b", b"many/d07"]).splitlines()[1:],
+                         ["many/d07\tdamaged", "many/d07/a\\x20b\tsame-node"])
+
+
 class Partitions(unittest.TestCase):
     def test_each_table_on_a_one_file_unlocked_base(self):
         self.assertEqual({n: t for n, (_, t) in rows.PARTITIONS.items()},
@@ -162,9 +199,11 @@ class Profiles(unittest.TestCase):
             "partition-gpt", "partition-mbr", "damaged-dirent", "symlinks", "snapshots", "v1.37-empty", "multi-2dev"})
 
     def test_a_new_row_is_in_no_winbcachefs_profile(self):
-        new = set(rows.NEXT_ROWS) | set(rows.NEXT_DAMAGED) | set(rows.PARTITIONS)
+        new = set(rows.NEXT_ROWS) | set(rows.NEXT_DAMAGED) | set(rows.PARTITIONS) | set(rows.profile_rows("trust"))
         for p in ("windi-subset", "windi-bundle", "windi-full", "snapshots", "refusals"):
             self.assertFalse(new & set(rows.profile_rows(p)), p)
+        for p in set(rows.PROFILES) - {"trust"}:
+            self.assertFalse(set(rows.profile_rows("trust")) & set(rows.profile_rows(p)), p)
 
     def test_the_subset_needs_no_writer(self):
         self.assertFalse([r for r in rows.SUBSET if rows.ROWS[r]["writer"]])

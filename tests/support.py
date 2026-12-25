@@ -49,3 +49,41 @@ def image(path):
         d[b * BLOCK:(b + 1) * BLOCK] = bytes([b + 1]) * BLOCK
     with open(path, "wb") as f:
         f.write(d)
+
+
+# What inodenode.py reads: the lines as bcachefs 1.40 prints them, of /many/d06, /many/d07/{f00.txt,f\x20x} and a
+# subvolume /vol with one file. The inodes are in two nodes, the second one from many/d07's on: the bucket 17.
+NODE_AT, NODE_SECTORS, NODE_SEED = 17 * 65536 + 8 * 512, 3, 0x2F3CCDC0C68B488
+
+
+def _dirent(parent, name, to, kind):
+    return "u64s 7 type dirent %d:62186101178636333:U32_MAX len 0 ver 0  : %s -> %s type %s\n" % (parent, name, to, kind)
+
+
+def _inode(inum, mode, kind, seed):
+    return ("u64s 18 type inode_v3 0:%d:U32_MAX len 0 ver 0  : \n  mode=%o (%s)\n  flags=(300000)\n  journal_seq=117\n"
+            "  hash_seed=%x\n  hash_type=siphash\n  bi_size=0\n\n" % (inum, mode, kind, seed))
+
+
+def node_texts(last=((20000, 0o40755, "dir", NODE_SEED), (20001, 0o100644, "reg", 7), (20002, 0o100644, "reg", 8))):
+    """{arguments after `bcachefs`, without the image: what it prints}; @last: the inodes in the second node."""
+    return {
+        "list -b dirents": "".join((
+            _dirent(4096, "many", 10000, "dir"), _dirent(4096, "vol", "1 -> 2", "subvol"),
+            _dirent(10000, "d06", 10001, "dir"), _dirent(10000, "d07", 20000, "dir"),
+            _dirent(20000, "f00.txt", 20001, "reg"), _dirent(20000, "f x", 20002, "reg"),
+            _dirent(30000, "empty", 30001, "reg"))),
+        "list -b inodes": "".join([_inode(4096, 0o40755, "dir", 1), _inode(10000, 0o40755, "dir", 2),
+                                   _inode(10001, 0o40700, "dir", 3)] + [_inode(*i) for i in last]),
+        "list -b inodes -m nodes": "".join(
+            "u64s 11 type btree_ptr_v2 0:%d:U32_MAX len 0 ver 0  : \n  seq af5e2461a7f846b7 written %d min_key %s "
+            "durability: 1 \n  ptr:  a.img 0:%d:%d gen 0\n" % n for n in (
+                (19999, 113, "POS_MIN", 5, 0), (99999, NODE_SECTORS, "0:20000:0", 17, 8))),
+        "show-super": "Device 0:\n  Bucket size:                             64.0k\n  First bucket:   0\n",
+    }
+
+
+def node_bytes(mode=0o40755):
+    """The second node: two copies of the inode of many/d07, an older one and the one that counts."""
+    old, new = (NODE_SEED.to_bytes(8, "little") + (0x300000 | m << 36).to_bytes(8, "little") for m in (0o40755, mode))
+    return (bytes(100) + old + bytes(500) + new + bytes(40)).ljust(NODE_SECTORS * 512, b"\0")

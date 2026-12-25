@@ -224,11 +224,38 @@ def gen_smoke_mixed(root, rng):
     link(root, b"mixed/link", b"file-0.txt", rng)
 
 
+MANY_DIRS, MANY_FILES = 12, 50  # of many/ in the row trust: enough inodes for several of its 64 KiB btree nodes
+
+
+def gen_trust(root, rng):
+    """Small files of which no two are the same, for the rows whose directories, inodes and data do not agree:
+    a directory for each kind of damage with healthy neighbours, and many/, to fill btree nodes."""
+    def small(rel, size=0):
+        put(root, rel, b"this is /" + rel + b"\n" + rng.randbytes(size), 0o644, rng)
+
+    for rel in (b"names/good.txt", b"names/folder/inside.txt", b"names/last.txt",
+                b"kinds/file-as-folder", b"kinds/file-as-link", b"kinds/folder-as-file/inside.txt", b"kinds/good.txt",
+                b"links/a/first", b"links/a/kept", b"links/a/early", b"links/a/moved", b"links/a/one", b"links/a/lost",
+                b"links/b/good.txt", b"dirs/old/inside.txt", b"dirs/old/deeper/inside.txt", b"text/good.txt"):
+        small(rel)
+    for name in (b"truncated", b"inserted", b"collapsed", b"finished", b"good"):
+        small(b"cut/" + name + b".bin", 40_000)
+    for name, target in ((b"kinds/link-as-file", b"good.txt"), (b"text/gone", b"good.txt"), (b"text/longer", b"good.txt"),
+                         (b"text/right", b"good.txt")):
+        link(root, name, target, rng)
+    for d in ("nodes", "vols", "snaps"):
+        os.makedirs(os.path.join(root, d))
+    for i in range(MANY_DIRS):
+        for j in range(MANY_FILES):
+            small(b"many/d%02d/f%02d.txt" % (i, j))
+
+
 GENERATORS = {"plain": gen_plain, "bulk": gen_bulk, "compressible": gen_compressible, "names": gen_names,
               "empty": gen_empty, "many": gen_many, "casefold": gen_casefold, "bigdir": gen_bigdir,
               "snapshots": gen_snapshots, "snapshots-deep": gen_snapshots_deep,
               "smoke": gen_smoke, "smoke-compressible": gen_smoke_compressible, "smoke-many": gen_smoke_many,
-              "usb-stick": gen_usb_stick, "symlinks": gen_symlinks, "smoke-mixed": gen_smoke_mixed}
+              "usb-stick": gen_usb_stick, "symlinks": gen_symlinks, "smoke-mixed": gen_smoke_mixed,
+              "trust": gen_trust}
 
 
 # The ops crates/bcw-fixture applies to a formatted image (its ops file: one op per line, words as esc()
@@ -259,7 +286,47 @@ def ops_snapshots_deep(rng):
     return ops + [(b"unlink", b"/.stage")]
 
 
-OPS = {"snapshots": ops_snapshots, "snapshots-deep": ops_snapshots_deep}
+def ops_trust(rng):
+    """Links, special files and subvolumes, all of them healthy."""
+    def t():
+        return b"%d" % mtime_ns(rng)
+
+    return [
+        (b"link", b"/links/a/first", b"/links/b/second"),
+        (b"link", b"/links/a/kept", b"/links/b/removed"),
+        (b"unlink", b"/links/b/removed"),                      # the name its inode remembered
+        (b"link", b"/links/a/early", b"/links/b/late"),
+        (b"rename", b"/links/a/early", b"/links/a/early-renamed"),
+        (b"link", b"/links/a/moved", b"/links/b/moved"),
+        (b"rename", b"/links/b/moved", b"/links/a/moved-too"),
+        (b"link", b"/links/a/one", b"/links/b/two"),
+        (b"link", b"/links/b/two", b"/links/three"),
+        (b"link", b"/links/a/lost", b"/links/b/lost"),         # wrong-entries drops the second
+        (b"rename", b"/dirs/old", b"/dirs/renamed"),
+        (b"mknod", b"/nodes/pipe", b"p", b"644", t()),
+        (b"mknod", b"/nodes/socket", b"s", b"600", t()),
+        (b"mknod", b"/nodes/char", b"c:1:3", b"666", t()),
+        (b"mknod", b"/nodes/block", b"b:7:300", b"660", t()),
+        (b"subvol", b"/vols/a"),
+        (b"touch", b"/vols/a/empty", b"640", t()),
+        (b"link", b"/vols/a/empty", b"/vols/a/empty-too"),
+        (b"subvol", b"/vols/a/in"),
+        (b"touch", b"/vols/a/in/empty", b"600", t()),
+        (b"rename", b"/vols/a/in", b"/vols/a/in-renamed"),
+        (b"snapshot", b"/vols/a", b"/snaps/of-a", b"ro"),
+        (b"subvol", b"/vols/old"),
+        (b"touch", b"/vols/old/empty", b"644", t()),
+        (b"rename", b"/vols/old", b"/vols/renamed"),
+        (b"subvol", b"/vols/gone"),
+        (b"touch", b"/vols/gone/empty", b"644", t()),
+        (b"snapshot", b"/vols/gone", b"/snaps/of-gone"),
+        (b"snapshot", b"/vols/gone", b"/snaps/gone-too", b"ro"),
+        (b"delete-subvol", b"/snaps/gone-too"),
+        (b"delete-subvol", b"/vols/gone"),
+    ]
+
+
+OPS = {"snapshots": ops_snapshots, "snapshots-deep": ops_snapshots_deep, "trust": ops_trust}
 
 
 def ops_text(ops):
@@ -341,6 +408,19 @@ class Model:
                                "sha256": hashlib.sha256(b"").hexdigest(), "target": None})
         elif verb == b"rename":
             self.rename(*args)
+        elif verb == b"link":
+            sv, key = self.where_file(args[0])
+            if self.place(args[1])[0] != sv:
+                raise ModelError("%s: in another subvolume than %s" % (esc(args[1]), esc(args[0])))
+            self.add(args[1], self.trees[sv][key])
+        elif verb == b"mknod":
+            self.add(args[0], {"kind": args[1][:1].decode(), "perm": int(args[2], 8), "size": 0,
+                               "mtime": "%d.%09d" % divmod(int(args[3]), 10**9), "sha256": "-", "target": None})
+        elif verb == b"delete-subvol":
+            sv, key = self.place(args[0])
+            if self.trees[sv].get(key, {}).get("kind") != "v":
+                raise ModelError("%s: not a subvolume's root" % esc(args[0]))
+            del self.trees[sv][key]
         elif verb == b"unlink":
             sv, key = self.place(args[0])
             e = self.trees[sv].get(key)
@@ -350,9 +430,20 @@ class Model:
         else:
             raise ModelError("%s: an unknown op" % esc(verb))
 
+    def where_file(self, path):
+        """(subvolume, names) of what is no directory at @path."""
+        sv, key = self.place(path)
+        if self.trees[sv].get(key, {"kind": "d"})["kind"] in "dv":
+            raise ModelError("%s: not a file" % esc(path))
+        return sv, key
+
     def rename(self, src, dst):
         (sv, frm), (tsv, to) = self.place(src), self.place(dst)
-        e = self.trees[sv].get(frm)
+        tree, e = self.trees[sv], self.trees[sv].get(frm)
+        if sv == tsv and e and e["kind"] in "dv" and to not in tree and to[:len(frm)] != frm:
+            for key in [k for k in tree if k[:len(frm)] == frm]:
+                tree[to + key[len(frm):]] = tree.pop(key)
+            return
         if sv != tsv or e is None or e["kind"] != "f" or self.trees[sv].get(to, e)["kind"] != "f":
             raise ModelError("%s -> %s: not a file over a file in one subvolume" % (esc(src), esc(dst)))
         self.trees[sv][to] = self.trees[sv].pop(frm)

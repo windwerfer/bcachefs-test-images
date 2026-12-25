@@ -2,6 +2,26 @@
 
 Newest first; the three newest sessions are kept.
 
+## S6 (entries, inodes and data that do not agree), 2026-12-25
+
+Branch `trust-rows`, from 2807d7e. For macosbcachefs.
+
+- Five rows and the profile `trust`; no other profile or row changed. `trust` is their healthy base.
+- New ops of `bc-fixture`: `link`, `mknod`, `delete-subvol`, and for damage `wrong-entry`, `entry-type`, `drop-entry`,
+  `drop-data`, `inode-size`, `cut-off`; the option `--crash`. `rename` is as it was; the Model now takes directories
+  and subvolumes too.
+- `damaged-inodes` needs no op: `lib/bti/inodenode.py` finds the node in what `bcachefs list` prints. It refuses a node
+  that also holds an inode which no path of the first subvolume leads to. Inode numbers depend on the CPU the
+  format ran on, so that can happen; build the row again then.
+
+### Verification
+
+1. Unit tests and `./bti check-manifests`: pass. The ops' parser compiled alone with `rustc --test`: 9 tests pass.
+2. `inodenode.py` on an image of `trust`'s tree as formatted by bcachefs 1.40.2, without the fixture's ops: one byte
+   differs, and `bcachefs list -b inodes` reports the node's checksum and shows the mode 0754.
+3. **Not run yet: the fixture is not compiled**, so no row of the profile was built:
+   `fixture/build.sh --tools DIR --target-dir DIR --test ORACLE`, then `./bti build --profile trust`.
+
 ## S5 (symlinks, partitions, a dangling dirent), 2026-12-22
 
 Branch `bti-s5`, from `main` aa73c5c. Commits: d73cd04 (`bc-fixture`'s new op), 51614bf (rows, `partition.py`,
@@ -144,124 +164,3 @@ winbcachefs `docs/agents/plan-shared-corpus.md`, sections 4, 5, 7 and 9 "S4". An
 - Its script has a sixth kind, `links` (directory symlinks, chains, loops), which the plan and this brief do not
   have. S5's `symlinks` row should cover it.
 - An engine asks on its inherited stdin for a locked image's passphrase, `show-super` too: always give it a pipe.
-
-## S2 (build, fixture, writer, profiles), 2026-12-21
-
-Branch `bti-s2`, from `main` 1400f95. Commits: 6a2ea0f (`fixture/`), c4396ad (`writer/`), a3e162a (`bti build`,
-`bti pack`, `index.json`, tests, docs, CI), and this file. Source: winbcachefs bd3971c
-`crates/bcw-fixture/` and `scripts/corpus/` (`corpus.py`'s image half, `build-writer.sh`, `writer-fix.patch`).
-Plan: winbcachefs `docs/agents/plan-shared-corpus.md`, section 9 "S2".
-
-### What S2 delivered
-
-- `lib/bti/build.py` and `bti build --out DIR (--profile P | --row R)... [--bcachefs-bin] [--writer-bin]
-  [--fixture-bin] [--reuse] [--no-self-check] [--keep-tree]`:
-  - From corpus.py, unchanged in behaviour: `format_cmd`, `run`/`checked` (stdin always a pipe, the
-    passphrase on it for locked rows), `lock`, `blank`, `holds_files`, `format_killed` (`KILL_AFTER` 0.4 s,
-    doubled, `KILL_RETRIES` 5), `make_image`, `images_of`, `IMAGE_SIZE`, `PASSPHRASE`.
-  - Refusal rows are `OUT/NAME/NAME.img`, a copy of the base image changed by `rows.change_refusal`.
-    Damaged rows are `OUT/NAME/NAME.img`, changed by `bc-fixture --damage IMG OUT/NAME/ops.txt`. Bases are
-    built first, even when not asked for (`"requested": false`).
-  - The self-checks run with `--bcachefs-bin`: the `extents`/`btree_keys` patterns, the dirent btree nodes,
-    the unclean state, and `fsck -n` on fixture rows. A failed one fails the row.
-  - BLOCKED: a row whose engine is not given (or is not an executable file) is reported with the way to
-    get that engine, and the other rows still build. Exit codes: 0, 1 (failed; 1 wins over 3), 2 (usage),
-    3 (blocked).
-  - `--profile` or `--row` is required (owner's decision 2). Device rows are refused (gen only).
-- `OUT/index.json`, schema 1 (docs/format.md): `bti` commit and dirty, `engines` (path, sha256, `BIN
-  version`), and per row: status, profile, requested, kind, tree, devices, flags, format_args, base,
-  change, needs, images (name, sha256, bytes), manifest and its sha256, ops, passphrase, self_checks.
-- `lib/bti/pack.py` and `bti pack --from DIR --out DIR [--row R]...`: flat `IMG.img.gz` (reproducible gzip:
-  no name, mtime 0), `ROW.tsv`, `ROW.passphrase`, `ROW.ops.txt` and a filtered `index.json`. Each image is
-  checked against the build's index first.
-- `fixture/` (crate `bc-fixture`, owner's decision 4): the sources of `bcw-fixture` with only the renames,
-  the SPDX lines and one doc comment changed. The oracle test reads `BC_FIXTURE_ORACLE`, then `BCW_ORACLE`.
-  `fixture/build.sh --tools DIR [--target-dir DIR] [--test ORACLE] [--offline]` works like this:
-  - It links `fixture/bcachefs-tools` to DIR and seeds `fixture/Cargo.lock` from `DIR/Cargo.lock`. It lets
-    cargo trim that lock, then refuses any package that is not exactly as DIR locks it.
-  - It passes DIR's `[patch.crates-io]` table (relative paths made absolute: androidbcachefs patches
-    `linux-keyutils` to `../third_party/`) and `DIR/.cargo/config.toml` (`RUSTC_BOOTSTRAP` for fs/,
-    errno/, vstructs/), each through `cargo --config`.
-  - It builds `--locked` in a target directory that must lie outside the checkout and DIR.
-  - Three fixes were needed beyond the plan. Cargo makes a path dependency under a workspace's directory a
-    member of that workspace, so `[workspace] exclude = ["bcachefs-tools"]`. Cargo reads its config only
-    from the cwd, hence the `--config` for the tree's `.cargo/config.toml`. And a `[patch]` applies only
-    from the root manifest, hence the patch table.
-- `writer/build-writer.sh --url URL --sha SHA --src DIR --target-dir DIR [--toolchain T]`, and
-  `writer/writer-fix.patch` byte for byte.
-- `manifests/dev-encrypted.tsv` deleted (owner's decision 1). `rows.flags()` moved from `cli.py`.
-- `tests/test_build.py`, 25 tests: `FormatKilled` and `RunStdin` from test_corpus.py, plus build,
-  `index.json`, BLOCKED, self-check failures, failure-over-block, reuse, keep-tree, refusals of `bti
-  build`, selection order, pack round trip, reproducible gzip, and pack refusals. They use stand-in engines
-  (Python scripts that log every call and what stdin held), with 2 MiB images.
-- Docs and CI:
-  - README (build, pack, engines), AGENTS.md (layout, rule 4), docs/format.md (build output, `index.json`,
-    pack, the `--damage` ops), and docs/rows.md regenerated.
-  - CI, owner's decision 3 kept (3.9 syntax floor plus the runner's Python). The SPDX check now covers
-    `*.sh`, `*.rs` and `*.toml`, a tracked `Cargo.lock` is refused, and shellcheck runs on `*.sh`.
-
-### Verification (run 2026-12-21 on this box; `. /var/tmp/bcw/env.sh`)
-
-ORACLE `/var/tmp/bcw/oracle-target/release/bcachefs` (`version` 1.39.7), WRITER
-`/var/tmp/bcw/writer-target/release/bcachefs` (1.40.2), NATIVE `/var/tmp/bcachefs-windows-target/debug/bcw`.
-Python 3.13.5, cargo 1.100.1 (stable; winbcachefs pins 1.100.0).
-
-1. `python3 -I -m unittest discover tests`: **Ran 103 tests, OK**.
-2. `./bti check-manifests`: **exit 0**, "18 trees, 0 failed", **no `note` line**.
-3. `CARGO_TARGET_DIR=/var/tmp/bti-fixture-win fixture/build.sh --tools
-   /workspaces/bcachefs/winbcachefs/bcachefs-tools --test "$ORACLE"` (tree at 991b73d): **exit 0**, 11 unit
-   and 4 oracle tests pass. The oracle test binary run by hand with `--nocapture` and
-   `BC_FIXTURE_ORACLE=$ORACLE`: 4 passed, no "not run". Without the variable it prints "not run" 3 times,
-   so the tests really ran the oracle. Only rustc's `stable_features` warnings for upstream's
-   `#![feature(allocator_api)]` (1.100.1).
-4. The same with `--tools /workspaces/bcachefs/androidbcachefs/bcachefs-tools` (f0ee9f1cd) into
-   `/var/tmp/bti-fixture-andi`: **exit 0**, the same 11 + 4 tests pass (checked by hand as well).
-   `git status` of androidbcachefs and its `bcachefs-tools` was **identical before and after**. Its untracked
-   `tools/target/` predates this session.
-5. `./bti build --profile windi-full --bcachefs-bin "$ORACLE" --writer-bin "$WRITER" --fixture-bin
-   /var/tmp/bti-fixture-win/release/bc-fixture --out /var/tmp/bti-s2/full`: **exit 0**, "30 rows: 30
-   done, 0 failed, 0 blocked" (20 + 7 + 3), about 2.5 min.
-   - `index.json` checks: sorted-key bytes, every image's sha256 and size, every manifest equal to the
-     committed one (or its sha256), 18 self-checks all true.
-   - Run again on the committed code (a3e162a), with steps 1, 2 and 6 repeated: the same results. Its
-     `index.json` has `"bti": {"commit": "a3e162a…", "dirty": false}`, and the build took 1 min 11 s.
-6. winbcachefs's unchanged `corpus.py bundle /var/tmp/bti-s2/full "$ORACLE" "$NATIVE" /var/tmp/bti-s2/bundle
-   /var/tmp/bti-fixture-win/release/bc-fixture` (run `python3 -I -B`): **exit 0, "images 9, checks 561,
-   passes 561"**.
-   - Its `bundle.json` holds the 10 base images byte-identical to bti's (reused, not rebuilt). Its own
-     refusal copies are byte-identical to bti's.
-   - Its damaged copies differ from bti's, as expected: the fixture's writes are not byte-reproducible.
-   - So an extra check, `/var/tmp/bti-s2/verify/all_rows.py`, imports corpus.py and runs its
-     `check_images` on all 20 rows and on bti's *own* refusal and damaged images, with native `bcw` in
-     bcw.exe's place: **"images 20, checks 26388, passes 26388"**, exit 0.
-   - winbcachefs `git status` is clean at bd3971c. `scripts/corpus/__pycache__/` predates this session
-     (Dec 15 to 17).
-7. `/var/tmp/bcw/tools/actionlint .github/workflows/ci.yml` (1.7.12, shellcheck 0.10.0 on `PATH`, so the
-   `run:` scripts were checked too): **exit 0**. `shellcheck fixture/build.sh writer/build-writer.sh`:
-   **clean**.
-8. Also: `writer/build-writer.sh --url /var/tmp/bcw/writer-pin --sha 66f0d49… --src /var/tmp/bti-s2/writer-src
-   --target-dir /var/tmp/bti-s2/writer-target --toolchain 1.100.0` built from a fresh clone: **exit 0**,
-   the patch applied. `bti pack` of the full output: **exit 0**, 30 rows, 37 MB of `.img.gz`.
-
-Left in `/var/tmp`: `/var/tmp/bti-fixture-win` (836 MB, the bc-fixture build used above, kept for S3),
-`/var/tmp/bti-s2/logs/` and `/var/tmp/bti-s2/verify/all_rows.py` (small). Everything else was removed: the
-images, the bundle, the pack, the writer clone and build, and `/var/tmp/bti-fixture-andi`.
-
-### Notes for S3 (and later)
-
-- winbcachefs's bundle and check half take bti's `OUT` as their `WORK` unchanged. Base images are reused.
-  Refusal and damaged copies are made again by corpus.py at `WORK/BASE/NAME.img` (bti's own are at
-  `OUT/NAME/NAME.img`). S3 can switch corpus.py to bti's (`index.json` `base`).
-- winbcachefs CI builds the fixture in `crates/bcw-fixture` (`.../target/release/bcw-fixture`). S3: `fixture/build.sh --tools
-  bcachefs-tools --target-dir …`, with `RUSTUP_TOOLCHAIN=1.100.0` if the pin matters. The binary is now
-  `bc-fixture`. `BCW_ORACLE` still works for its oracle test.
-- `fixture/build.sh` needs the git dependencies (funty-2 etc.) fetched once. `--offline` after that.
-  Only one build at a time per checkout (the link and the lock are shared).
-- `index.json` `engines.fixture.version` is null: `bc-fixture` has no `version` subcommand (it exits 2).
-  Adding one is a small S3/S4 item if consumers want it.
-- `--reuse` still needs the engines of the rows (a writer row without `--writer-bin` is BLOCKED even
-  if its image exists). That is strict on purpose: the self-checks need `--bcachefs-bin` anyway.
-- Plan Q6 (fixture against another tree): it builds and passes its oracle test against both patched
-  trees. Pure upstream was not tried.
-- A path dependency's workspace: if `fixture/` is ever nested deeper, keep the `exclude`, or fs/ silently
-  joins the wrong workspace ("workspace.dependencies was not defined").

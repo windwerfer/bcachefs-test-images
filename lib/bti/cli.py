@@ -50,9 +50,9 @@ def describe(name):
     if name in rows.REFUSALS:
         return "refusal", "%s, superblock %s" % (rows.base_of(name), rows.refusal_change_text(name)), rows.needs(name)
     if name in rows.DAMAGED:
-        return "damaged", "%s, fixture --damage: %s" % (rows.base_of(name), rows.DAMAGED[name][1]), rows.needs(name)
-    if name in rows.PARTITIONS:
-        return "partition", "%s, %s" % (rows.base_of(name), rows.change_of(name)[1]), rows.needs(name)
+        return "damaged", "%s, fixture --damage: %s" % (rows.base_of(name), rows.change_of(name)[1]), rows.needs(name)
+    if name in rows.PARTITIONS or name in rows.INODE_NODES:
+        return rows.change_of(name)[0], "%s, %s" % (rows.base_of(name), rows.change_of(name)[1]), rows.needs(name)
     spec = rows.SPECS[name]
     what = "kind %s" % spec["kind"]
     if spec["tree"]:
@@ -92,7 +92,9 @@ def markdown(names):
          ("Row", "Kind", "Tree", "Format arguments", "Devices", "Flags", "Needs")),
         ("Refusal rows", rows.REFUSALS, ("Row", "Base", "Superblock change", "Needs")),
         ("Damaged rows", rows.DAMAGED, ("Row", "Base", "Fixture `--damage` ops", "Needs")),
-        ("Partition rows", rows.PARTITIONS, ("Row", "Base", "Table", "Partitions", "Needs")))
+        ("Partition rows", rows.PARTITIONS, ("Row", "Base", "Table", "Partitions", "Needs")),
+        ("Node rows (one bit changed, no checksum made again)", rows.INODE_NODES,
+         ("Row", "Base", "The btree node with the inode of", "Needs")))
     for title, table, head in sections:
         mine = [n for n in table if n in want]
         if not mine:
@@ -102,7 +104,11 @@ def markdown(names):
             if table is rows.REFUSALS:
                 cells = [code(n), code(rows.base_of(n)), code(rows.refusal_change_text(n))]
             elif table is rows.DAMAGED:
-                cells = [code(n), code(rows.base_of(n)), code(rows.DAMAGED[n][1])]
+                cells = [code(n), code(rows.base_of(n)),
+                         "<br>".join(map(code, rows.DAMAGED[n][1].splitlines())) + (
+                             "<br>and no shutdown (`--crash`)" if n in rows.CRASHED else "")]
+            elif table is rows.INODE_NODES:
+                cells = [code(n), code(rows.base_of(n)), code("/" + manifest.esc(table[n][1]))]
             elif table is rows.PARTITIONS:
                 cells = [code(n), code(rows.base_of(n)), table[n][1],
                          "1: %s signature only, 2: the base's image" % {"gpt": "NTFS", "mbr": "exFAT"}[table[n][1]]]
