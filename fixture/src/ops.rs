@@ -33,6 +33,41 @@ impl fmt::Display for ImgPath {
     }
 }
 
+/// What `mknod` makes: a pipe, a socket, or a device of a major and a minor
+/// number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Node {
+    Fifo,
+    Socket,
+    Char(u32, u32),
+    Block(u32, u32),
+}
+
+/// What an entry can be made to say that it leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryType {
+    File,
+    Dir,
+    Symlink,
+}
+
+/// A change of a file's length that was begun, in bytes: what its key among
+/// the logged operations says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutOff {
+    /// To @size.
+    Truncate { size: u64 },
+    /// @length bytes put in at @offset; @done: all of it, but for the removal
+    /// of the key.
+    Insert {
+        offset: u64,
+        length: u64,
+        done: bool,
+    },
+    /// @length bytes taken out at @offset.
+    Collapse { offset: u64, length: u64 },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
     /// A new, empty subvolume at the path.
@@ -59,18 +94,65 @@ pub enum Op {
     },
     /// A file, or an empty directory, unlinked.
     Unlink(ImgPath),
+    /// The file @src given the name @dst too, in the same subvolume.
+    Link {
+        src: ImgPath,
+        dst: ImgPath,
+    },
+    /// A pipe, a socket or a device, its times as Touch sets them.
+    Mknod {
+        path: ImgPath,
+        node: Node,
+        mode: u16,
+        mtime_ns: i64,
+    },
+    /// The subvolume or snapshot whose root the path is, deleted with all in it.
+    DeleteSubvol(ImgPath),
     /// Damage: a subvolume dirent at @path to subvolume @id, which does not
     /// exist.
-    DanglingSubvol { path: ImgPath, id: u32 },
+    DanglingSubvol {
+        path: ImgPath,
+        id: u32,
+    },
     /// Damage: a regular file's dirent at @path to inode @inum, which does not
     /// exist.
-    DanglingDirent { path: ImgPath, inum: u64 },
+    DanglingDirent {
+        path: ImgPath,
+        inum: u64,
+    },
     /// Damage: a subvolume dirent at @path, in a subvolume other than the
     /// first, to the first: a loop.
     SubvolLoop(ImgPath),
     /// Damage: the subvolume key of the subvolume whose root @path is
     /// deleted, its dirent left.
     DropSubvol(ImgPath),
+    /// Damage: a new dirent at @path to what @target is, whose inode still
+    /// names @target as its one place.
+    WrongEntry {
+        path: ImgPath,
+        target: ImgPath,
+    },
+    /// Damage: the dirent at @path says @to, whatever its inode is.
+    EntryType {
+        path: ImgPath,
+        to: EntryType,
+    },
+    /// Damage: the dirent at the path deleted, its inode left as it is.
+    DropEntry(ImgPath),
+    /// Damage: the extents of the file or symlink at the path deleted, its size
+    /// left as it is.
+    DropData(ImgPath),
+    /// Damage: the size in the inode at @path, its data left as it is.
+    InodeSize {
+        path: ImgPath,
+        size: u64,
+    },
+    /// Damage: a change of the length of the file at @path begun, and nothing
+    /// more of it done than writing down that it was.
+    CutOff {
+        path: ImgPath,
+        change: CutOff,
+    },
 }
 
 impl Op {
@@ -82,6 +164,12 @@ impl Op {
                 | Op::DanglingDirent { .. }
                 | Op::SubvolLoop(_)
                 | Op::DropSubvol(_)
+                | Op::WrongEntry { .. }
+                | Op::EntryType { .. }
+                | Op::DropEntry(_)
+                | Op::DropData(_)
+                | Op::InodeSize { .. }
+                | Op::CutOff { .. }
         )
     }
 }
@@ -174,25 +262,111 @@ fn parse_inum(s: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{s}: not a file's inode number (4097..=9223372036854775807)"))
 }
 
+/// A time in nanoseconds after the epoch.
+fn parse_time(s: &str) -> Result<i64, String> {
+    s.parse()
+        .map_err(|_| format!("{s}: not a time in nanoseconds"))
+}
+
+/// `p`, `s`, `c:MAJOR:MINOR` or `b:MAJOR:MINOR`; 12 and 20 bits are kept.
+fn parse_node(s: &str) -> Result<Node, String> {
+    let bad = || format!("{s}: not p, s, c:MAJOR:MINOR or b:MAJOR:MINOR");
+    let number = |s: &str, end: u32| s.parse::<u32>().ok().filter(|n| *n < end);
+    let device = |numbers: &str| {
+        let (major, minor) = numbers.split_once(':')?;
+        Some((number(major, 1 << 12)?, number(minor, 1 << 20)?))
+    };
+    match s.split_once(':') {
+        None if s == "p" => Ok(Node::Fifo),
+        None if s == "s" => Ok(Node::Socket),
+        Some(("c", numbers)) => {
+            let (major, minor) = device(numbers).ok_or_else(bad)?;
+            Ok(Node::Char(major, minor))
+        }
+        Some(("b", numbers)) => {
+            let (major, minor) = device(numbers).ok_or_else(bad)?;
+            Ok(Node::Block(major, minor))
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// The largest file size and offset an op takes: a signed 64-bit reader's.
+const SIZE_MAX: u64 = i64::MAX.cast_unsigned();
+
+fn parse_size(s: &str) -> Result<u64, String> {
+    s.parse::<u64>()
+        .ok()
+        .filter(|n| *n <= SIZE_MAX)
+        .ok_or_else(|| format!("{s}: not a size in bytes"))
+}
+
+/// An offset or a length of whole blocks, as an insert or a collapse has them.
+fn parse_blocks(s: &str) -> Result<u64, String> {
+    parse_size(s)
+        .ok()
+        .filter(|n| n.is_multiple_of(4096))
+        .ok_or_else(|| format!("{s}: not a number of bytes in blocks of 4096"))
+}
+
+/// What `cut-off` begins, of the words after it: the change, a path (not read
+/// here) and its numbers.
+fn parse_cut_off(words: &[&str]) -> Result<CutOff, String> {
+    let range = |offset: &str, length: &str| -> Result<(u64, u64), String> {
+        let (offset, length) = (parse_blocks(offset)?, parse_blocks(length)?);
+        if length == 0 || offset.checked_add(length).is_none_or(|end| end > SIZE_MAX) {
+            return Err(format!("{length} bytes at {offset}: not a range of a file"));
+        }
+        Ok((offset, length))
+    };
+    match words {
+        ["truncate", _, size] => Ok(CutOff::Truncate {
+            size: parse_size(size)?,
+        }),
+        [verb @ ("insert" | "inserted"), _, offset, length] => {
+            let (offset, length) = range(offset, length)?;
+            Ok(CutOff::Insert {
+                offset,
+                length,
+                done: *verb == "inserted",
+            })
+        }
+        ["collapse", _, offset, length] => {
+            let (offset, length) = range(offset, length)?;
+            Ok(CutOff::Collapse { offset, length })
+        }
+        _ => Err(
+            "`cut-off` takes truncate PATH SIZE, or insert, inserted or collapse PATH \
+                  OFFSET LENGTH"
+                .into(),
+        ),
+    }
+}
+
+/// The path that word @i of @words is; not `/`.
+fn path_word(words: &[&str], i: usize) -> Result<ImgPath, String> {
+    let p = parse_path(words.get(i).copied().unwrap_or_default())?;
+    if p.0.is_empty() {
+        return Err("`/` cannot be made, renamed or removed".into());
+    }
+    Ok(p)
+}
+
+/// That there are @n of @words, the operation's name among them.
+fn arity_of(words: &[&str], n: usize) -> Result<(), String> {
+    if words.len() == n {
+        return Ok(());
+    }
+    Err(format!(
+        "`{}` takes {} argument(s)",
+        words.first().copied().unwrap_or_default(),
+        n - 1
+    ))
+}
+
 fn parse_op(words: &[&str]) -> Result<Op, String> {
-    let path = |i: usize| -> Result<ImgPath, String> {
-        let p = parse_path(words.get(i).copied().unwrap_or_default())?;
-        if p.0.is_empty() {
-            return Err("`/` cannot be made, renamed or removed".into());
-        }
-        Ok(p)
-    };
-    let arity = |n: usize| -> Result<(), String> {
-        if words.len() == n {
-            Ok(())
-        } else {
-            Err(format!(
-                "`{}` takes {} argument(s)",
-                words.first().copied().unwrap_or_default(),
-                n - 1
-            ))
-        }
-    };
+    let path = |i: usize| path_word(words, i);
+    let arity = |n: usize| arity_of(words, n);
     match words.first().copied().unwrap_or_default() {
         "subvol" => arity(2).and_then(|()| Ok(Op::Subvol(path(1)?))),
         "mkdir" => arity(2).and_then(|()| Ok(Op::Mkdir(path(1)?))),
@@ -203,15 +377,27 @@ fn parse_op(words: &[&str]) -> Result<Op, String> {
                 to: path(2)?,
             })
         }),
+        "link" => arity(3).and_then(|()| {
+            Ok(Op::Link {
+                src: path(1)?,
+                dst: path(2)?,
+            })
+        }),
+        "mknod" => arity(5).and_then(|()| {
+            Ok(Op::Mknod {
+                path: path(1)?,
+                node: parse_node(words.get(2).copied().unwrap_or_default())?,
+                mode: parse_mode(words.get(3).copied().unwrap_or_default())?,
+                mtime_ns: parse_time(words.get(4).copied().unwrap_or_default())?,
+            })
+        }),
+        "delete-subvol" => arity(2).and_then(|()| Ok(Op::DeleteSubvol(path(1)?))),
         "touch" => {
             arity(4)?;
-            let mtime = words.get(3).copied().unwrap_or_default();
             Ok(Op::Touch {
                 path: path(1)?,
                 mode: parse_mode(words.get(2).copied().unwrap_or_default())?,
-                mtime_ns: mtime
-                    .parse()
-                    .map_err(|_| format!("{mtime}: not a time in nanoseconds"))?,
+                mtime_ns: parse_time(words.get(3).copied().unwrap_or_default())?,
             })
         }
         "snapshot" => {
@@ -227,6 +413,14 @@ fn parse_op(words: &[&str]) -> Result<Op, String> {
                 ro,
             })
         }
+        _ => parse_damage(words),
+    }
+}
+
+fn parse_damage(words: &[&str]) -> Result<Op, String> {
+    let path = |i: usize| path_word(words, i);
+    let arity = |n: usize| arity_of(words, n);
+    match words.first().copied().unwrap_or_default() {
         "dangling-subvol" => arity(3).and_then(|()| {
             Ok(Op::DanglingSubvol {
                 path: path(1)?,
@@ -241,6 +435,35 @@ fn parse_op(words: &[&str]) -> Result<Op, String> {
         }),
         "subvol-loop" => arity(2).and_then(|()| Ok(Op::SubvolLoop(path(1)?))),
         "drop-subvol" => arity(2).and_then(|()| Ok(Op::DropSubvol(path(1)?))),
+        "wrong-entry" => arity(3).and_then(|()| {
+            Ok(Op::WrongEntry {
+                path: path(1)?,
+                target: path(2)?,
+            })
+        }),
+        "entry-type" => arity(3).and_then(|()| {
+            Ok(Op::EntryType {
+                path: path(1)?,
+                to: match words.get(2).copied().unwrap_or_default() {
+                    "f" => EntryType::File,
+                    "d" => EntryType::Dir,
+                    "l" => EntryType::Symlink,
+                    other => return Err(format!("{other}: not f, d or l")),
+                },
+            })
+        }),
+        "drop-entry" => arity(2).and_then(|()| Ok(Op::DropEntry(path(1)?))),
+        "drop-data" => arity(2).and_then(|()| Ok(Op::DropData(path(1)?))),
+        "inode-size" => arity(3).and_then(|()| {
+            Ok(Op::InodeSize {
+                path: path(1)?,
+                size: parse_size(words.get(2).copied().unwrap_or_default())?,
+            })
+        }),
+        "cut-off" => Ok(Op::CutOff {
+            change: parse_cut_off(words.get(1..).unwrap_or_default())?,
+            path: path(2)?,
+        }),
         other => Err(format!("{other}: an unknown operation")),
     }
 }
@@ -387,6 +610,135 @@ mod tests {
         assert_eq!(e.line, 2);
         assert!(e.msg.contains("only with --damage"), "{e}");
         assert!(!Op::Mkdir(p(&[b"k"])).is_damage());
+    }
+
+    #[test]
+    fn names_nodes_and_deletions_parse() {
+        let node = |name: &[u8], node| Op::Mknod {
+            path: p(&[name]),
+            node,
+            mode: 0o600,
+            mtime_ns: 5,
+        };
+        let text = "link /a /d/b\n\
+            mknod /p p 600 5\n\
+            mknod /s s 600 5\n\
+            mknod /c c:1:3 600 5\n\
+            mknod /b b:4095:1048575 600 5\n\
+            delete-subvol /vol\n";
+        assert_eq!(
+            parse(text, false).unwrap(),
+            vec![
+                Op::Link {
+                    src: p(&[b"a"]),
+                    dst: p(&[b"d", b"b"])
+                },
+                node(b"p", Node::Fifo),
+                node(b"s", Node::Socket),
+                node(b"c", Node::Char(1, 3)),
+                node(b"b", Node::Block(4095, 1_048_575)),
+                Op::DeleteSubvol(p(&[b"vol"])),
+            ]
+        );
+        for bad in [
+            "link /a",
+            "link / /b",
+            "mknod /p p 600",
+            "mknod /p x 600 5",
+            "mknod /p p:1:3 600 5",
+            "mknod /c c 600 5",
+            "mknod /c c:1 600 5",
+            "mknod /c c:4096:0 600 5",
+            "mknod /b b:0:1048576 600 5",
+            "mknod /p p 600 soon",
+            "delete-subvol /",
+        ] {
+            assert_eq!(parse(bad, true).unwrap_err().line, 1, "{bad}");
+        }
+    }
+
+    #[test]
+    fn damage_to_entries_inodes_and_changes_parses() {
+        let text = "wrong-entry /d/x /a\n\
+            entry-type /a d\n\
+            drop-entry /b\n\
+            drop-data /l\n\
+            inode-size /l 17\n\
+            cut-off truncate /t 100\n\
+            cut-off insert /i 4096 8192\n\
+            cut-off inserted /i 0 4096\n\
+            cut-off collapse /c 8192 4096\n";
+        let cut = |name: &[u8], change| Op::CutOff {
+            path: p(&[name]),
+            change,
+        };
+        let ops = parse(text, true).unwrap();
+        assert!(ops.iter().all(Op::is_damage));
+        assert_eq!(
+            ops,
+            vec![
+                Op::WrongEntry {
+                    path: p(&[b"d", b"x"]),
+                    target: p(&[b"a"])
+                },
+                Op::EntryType {
+                    path: p(&[b"a"]),
+                    to: EntryType::Dir
+                },
+                Op::DropEntry(p(&[b"b"])),
+                Op::DropData(p(&[b"l"])),
+                Op::InodeSize {
+                    path: p(&[b"l"]),
+                    size: 17
+                },
+                cut(b"t", CutOff::Truncate { size: 100 }),
+                cut(
+                    b"i",
+                    CutOff::Insert {
+                        offset: 4096,
+                        length: 8192,
+                        done: false
+                    }
+                ),
+                cut(
+                    b"i",
+                    CutOff::Insert {
+                        offset: 0,
+                        length: 4096,
+                        done: true
+                    }
+                ),
+                cut(
+                    b"c",
+                    CutOff::Collapse {
+                        offset: 8192,
+                        length: 4096
+                    }
+                ),
+            ]
+        );
+        for line in text.lines() {
+            let e = parse(line, false).unwrap_err();
+            assert!(e.msg.contains("only with --damage"), "{e}");
+        }
+        for bad in [
+            "wrong-entry /x /",
+            "entry-type /a p",
+            "entry-type /a",
+            "drop-entry /",
+            "drop-data",
+            "inode-size /l -1",
+            "inode-size /l 9223372036854775808",
+            "cut-off",
+            "cut-off truncate /t",
+            "cut-off truncate / 5",
+            "cut-off insert /i 1 4096",
+            "cut-off insert /i 4096 0",
+            "cut-off collapse /c 9223372036854771712 4096",
+            "cut-off shift /c 0 4096",
+        ] {
+            assert_eq!(parse(bad, true).unwrap_err().line, 1, "{bad}");
+        }
     }
 
     #[test]

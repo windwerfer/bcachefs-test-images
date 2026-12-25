@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! bc-fixture: builds test images with subvolumes and snapshots. It opens one
 //! bcachefs image file read-write and applies an ops file (ops.rs) to its
-//! namespace: subvolumes, snapshots, directories, empty files, renames and
-//! unlinks, through fs/'s own transactions. It writes no file data. Linux
-//! only, regular image files only; never a device. With `--damage` it also
-//! takes the ops that break an image on purpose, for the hostile rows.
+//! namespace: subvolumes, snapshots, directories, empty files, pipes, sockets,
+//! device nodes, hard links, renames and unlinks, through fs/'s own
+//! transactions. It writes no file data. Linux only, regular image files only;
+//! never a device. With `--damage` it also takes the ops that break an image on
+//! purpose, for the hostile rows; with `--crash` it does not shut the filesystem
+//! down after them.
 
 mod ops;
 
@@ -14,10 +16,12 @@ mod apply;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: bc-fixture [--damage] IMAGE OPS\n\
+const USAGE: &str = "usage: bc-fixture [--damage] [--crash] IMAGE OPS\n\
     applies the ops file OPS to the bcachefs image file IMAGE (a regular file, never a device);\n\
     --damage also takes the ops that damage it (dangling-subvol, dangling-dirent,\n\
-    subvol-loop, drop-subvol)";
+    subvol-loop, drop-subvol, wrong-entry, entry-type, drop-entry, drop-data, inode-size,\n\
+    cut-off); --crash leaves the image as a power cut after the last op would, all of them\n\
+    in its journal";
 
 /// Exit codes: 0 done, 1 an op or the open failed, 2 usage or a refused image.
 const FAILED: u8 = 1;
@@ -45,11 +49,17 @@ pub fn check_image(image: &Path) -> Result<std::path::PathBuf, String> {
     std::fs::canonicalize(image).map_err(|e| format!("{shown}: {e}"))
 }
 
-fn run(args: &[std::ffi::OsString]) -> Result<(), (u8, String)> {
-    let (damage, args) = match args.split_first() {
-        Some((first, rest)) if first == "--damage" => (true, rest),
+/// Whether @args begin with the option @name, and what is after it.
+fn option<'a>(args: &'a [std::ffi::OsString], name: &str) -> (bool, &'a [std::ffi::OsString]) {
+    match args.split_first() {
+        Some((first, rest)) if first == name => (true, rest),
         _ => (false, args),
-    };
+    }
+}
+
+fn run(args: &[std::ffi::OsString]) -> Result<(), (u8, String)> {
+    let (damage, args) = option(args, "--damage");
+    let (crash, args) = option(args, "--crash");
     let [image, ops_file] = args else {
         return Err((USAGE_EXIT, USAGE.into()));
     };
@@ -59,18 +69,22 @@ fn run(args: &[std::ffi::OsString]) -> Result<(), (u8, String)> {
         .map_err(|e| (USAGE_EXIT, format!("{}: {e}", ops_path.display())))?;
     let ops = ops::parse(&text, damage)
         .map_err(|e| (USAGE_EXIT, format!("{}: {e}", ops_path.display())))?;
-    apply_all(&image, &ops)
+    apply_all(&image, &ops, crash)
 }
 
 #[cfg(unix)]
-fn apply_all(image: &Path, ops: &[ops::Op]) -> Result<(), (u8, String)> {
-    let res = apply::apply_all(image, ops).map_err(|e| (FAILED, e));
+fn apply_all(image: &Path, ops: &[ops::Op], crash: bool) -> Result<(), (u8, String)> {
+    let res = apply::apply_all(image, ops, crash).map_err(|e| (FAILED, e));
+    if crash && res.is_ok() {
+        // before any thread of the filesystem can write more
+        std::process::exit(0);
+    }
     apply::settle();
     res
 }
 
 #[cfg(not(unix))]
-fn apply_all(_image: &Path, _ops: &[ops::Op]) -> Result<(), (u8, String)> {
+fn apply_all(_image: &Path, _ops: &[ops::Op], _crash: bool) -> Result<(), (u8, String)> {
     Err((USAGE_EXIT, "bc-fixture runs on Linux only".into()))
 }
 
@@ -152,8 +166,11 @@ mod tests {
         let e = run(&bad_ops).unwrap_err();
         assert_eq!(e.0, USAGE_EXIT);
         assert!(e.1.contains("only with --damage"), "{}", e.1);
-        let three = ["--damage".into(), f.clone().into_os_string()];
-        assert_eq!(run(&three).unwrap_err().0, USAGE_EXIT);
+        for options in [&["--damage"][..], &["--crash"], &["--damage", "--crash"]] {
+            let mut short: Vec<std::ffi::OsString> = options.iter().map(Into::into).collect();
+            short.push(f.clone().into_os_string());
+            assert_eq!(run(&short).unwrap_err().0, USAGE_EXIT, "{options:?}");
+        }
         std::fs::remove_file(f).unwrap();
         std::fs::remove_file(ops).unwrap();
     }
